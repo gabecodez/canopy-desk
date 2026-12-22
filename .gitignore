@@ -2,3 +2,4 @@
 *.log
 bin/
 *.user
+__pycache__/
