@@ -107,6 +107,8 @@ const groups={
 const windowsOnly=['redo','back','forward','next tab','switch window'];
 let category='All';
 function render(){
+  const aside=document.querySelector("aside");
+  document.querySelector(".library").append(aside);
   const term=$('#search').value.trim().toLowerCase();
   $('#results').replaceChildren();
   let total=0;
@@ -165,5 +167,6 @@ $('#copy').onclick=async()=>{
   }
   setTimeout(()=>$('#copy').textContent='Copy commands',3000);
 };
+
 
 
