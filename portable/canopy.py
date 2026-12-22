@@ -298,7 +298,14 @@ if __name__=="__main__":
     window = tk.Tk()
     app = Desk(window)
     if "--smoke" in sys.argv:
+        app.submit("show grid")
+        app.submit("zoom five")
+        assert app.rect == cell(app.screen,5)
+        app.submit("move two")
+        assert app.grid is None
+        app.stop()
         window.after(500,app.close)
     window.mainloop()
+
 
 

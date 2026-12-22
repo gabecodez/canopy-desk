@@ -1,4 +1,5 @@
 pillow>=11,<14
 pynput>=1.8,<2
 sounddevice>=0.5,<1
-vosk==0.3.45
+vosk>=0.3.44,<=0.3.45
+
