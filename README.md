@@ -1,8 +1,12 @@
 # Canopy Desk
 
-Control Windows by voice. Point at anything with a numbered grid, dictate into an app, or ask a vision model to work through a task with you. Independent MIT-licensed project inspired by [Skydive](https://openai.com/index/meet-skydive/). Unaffiliated with OpenAI.
+Control Windows, macOS and Linux X11 by voice. Point at anything with a numbered grid, dictate into an app, or ask a vision model to work through a task with you. Independent MIT-licensed project inspired by [Skydive](https://openai.com/index/meet-skydive/). Unaffiliated with OpenAI.
 
 [Download Canopy.exe](https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy.exe) · [Source](https://github.com/gabecodez/canopy-desk)
+
+[Try the interactive demo](https://gabecodez.github.io/canopy-desk/) · [macOS and Linux setup](portable/README.md) · [Portable preview source](https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy-portable.zip)
+
+The following instructions cover Windows. The portable preview uses Vosk and a separate Python interface. See its guide for supported commands and permissions.
 
 ## First minute
 
@@ -18,7 +22,7 @@ You can also type commands and click Run. Focus the target before switching to C
 | Task | Say |
 | --- | --- |
 | Mouse | click, double click, right click, scroll up, scroll down |
-| Edit | type followed by text, select all, copy, paste, cut, undo, redo, save, find |
+| Edit | type followed by text, select all, copy, paste, cut, undo, redo, save, find, bold, italic, underline, print, new window |
 | Navigate | left, right, up, down, home, end, tab, backspace, space, enter, escape |
 | Browser and windows | address bar, new tab, next tab, back, forward, refresh, switch window |
 
@@ -42,3 +46,4 @@ The endpoint must accept Chat Completions with image_url data URLs and return a 
 From a PowerShell prompt in the checkout run `.\build.ps1 -Test`. The script uses the Windows .NET Framework C# compiler and writes `bin\Canopy.exe`. No NuGet packages required. Tests cover command parsing, grid geometry, action validation, a simulated vision request, UI construction and synthesized English speech. Speech tests need the Windows English speech components. To check the binary against the release checksum, run `Get-FileHash .\Canopy.exe`.
 
 Canopy.cs owns the window, recording and approval loop. Desktop.cs handles the grid, capture and input. Planner.cs parses commands and talks to models. Tests.cs runs with `--test`.
+

@@ -40,6 +40,7 @@ class Step
 static class Commands
 {
     public static readonly Dictionary<string, string> Keys = new Dictionary<string, string> {
+        {"bold","^b"},{"italic","^i"},{"underline","^u"},{"print","^p"},{"new window","^n"},
         {"copy","^c"},{"paste","^v"},{"cut","^x"},{"undo","^z"},{"redo","^y"},{"select all","^a"},
         {"save","^s"},{"find","^f"},{"new tab","^t"},{"next tab","^{TAB}"},{"address bar","^l"},
         {"back","%{LEFT}"},{"forward","%{RIGHT}"},{"refresh","{F5}"},{"enter","{ENTER}"},{"escape","{ESC}"},
@@ -119,5 +120,6 @@ class Planner
         }
     }
 }
+
 
 

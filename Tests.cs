@@ -27,6 +27,7 @@ static class Tests
         string file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "test.log");
         try
         {
+            Assert(Commands.Parse("bold").value == "bold");
             Assert(Commands.Parse("Type Hello!").value == "Hello!");
             Assert(Commands.Parse("Press Enter.").value == "enter");
             Assert(Commands.Parse("scroll down").action == "down");
@@ -59,5 +60,6 @@ static class Tests
         catch (Exception e) { File.AppendAllText(file, e.ToString()); return 1; }
     }
 }
+
 
 
