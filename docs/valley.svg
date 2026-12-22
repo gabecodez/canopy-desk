@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 480">
+<defs>
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#77bdb3"/><stop offset=".58" stop-color="#ffe4aa"/></linearGradient>
+<linearGradient id="water" x2="0" y2="1"><stop stop-color="#98ccaa"/><stop offset="1" stop-color="#398d88"/></linearGradient>
+<path id="tree" d="M0 0l-12 36 6-3-15 32 10-5-16 32 24-5v18h6V87l24 5-16-32 10 5L6 33l6 3Z"/>
+<g id="wood"><use href="#tree"/><use href="#tree" transform="translate(30 31) scale(.75)"/><use href="#tree" transform="translate(56 -20) scale(1.2)"/><use href="#tree" transform="translate(97 15) scale(.9)"/></g>
+<filter id="paper"><feTurbulence baseFrequency=".75" numOctaves="3" stitchTiles="stitch"/></filter>
+</defs>
+<path fill="url(#sky)" d="M0 0h720v480H0z"/>
+<circle cx="478" cy="119" r="67" fill="#fff2b9"/>
+<path fill="#fff6cf" opacity=".65" d="M0 94l92-6 31-8 100 8-49 3 130 6H0zm430 49 180-8 40-9 70 4v12z"/>
+<path fill="none" stroke="#224e46" stroke-width="3" d="M280 78q10 0 16 8 8-14 21-14m10-18q7 0 12 6 5-9 14-10m-7 45q8 1 11 5 3-7 12-8"/>
+<path fill="#80ac93" d="M0 230 160 124l92 78 120-89 52 44 21-8 95 82L720 83v245H0"/>
+<path fill="#f5dfae" d="m305 163 67-50 52 44-50-23 12 23-29-16z"/>
+<path fill="#518e7e" d="M0 120 95 148l90 76 67-23 91 60 97-61 29 11 120-60 131-19v195H0"/>
+<path fill="#296e64" d="m0 170 138 61 87 12 162 65 110-61 57-15 166-95v181H0"/>
+<path fill="url(#water)" d="M0 304h720v176H0z"/>
+<path stroke="#ffecb4" opacity=".75" stroke-width="3" d="M335 321h136m-90 9h113m-204 28h149m15-9h74m-175 32h63m24 14h122m-274 10h110"/>
+<g fill="#134e48"><path d="M0 206 160 290l137 37-297 22zm720-24L580 275l-116 33 256 27z"/>
+<use href="#wood" transform="translate(30 150)"/><use href="#wood" transform="translate(130 230) scale(.7)"/><use href="#wood" transform="translate(590 201) scale(.8)"/></g>
+<g fill="#093b38"><path d="M0 302q85 25 182 107l162 71H0zm720-47Q630 415 339 480h381z"/>
+<use href="#wood" transform="translate(0 216) scale(2)"/><use href="#wood" transform="translate(140 332)"/><use href="#wood" transform="translate(535 289) scale(1.5)"/><use href="#wood" transform="translate(660 110) scale(3)"/></g>
+<path filter="url(#paper)" opacity=".14" d="M0 0h720v480H0z"/>
+</svg>
