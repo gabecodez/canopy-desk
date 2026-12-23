@@ -1,4 +1,5 @@
 import json
+import local_ai
 import os
 import queue
 import sys
@@ -8,7 +9,7 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 from pathlib import Path
 
-from core import parse, cell, address, plan, SHORTCUTS, POINTER, SCROLL
+from core import parse, cell, address, plan, SHORTCUTS, POINTER, SCROLL, WINDOWS
 
 BUNDLED = Path(__file__).resolve().parent / "speech"
 CONFIG = Path.home()/".canopy-desk.json"
@@ -17,13 +18,22 @@ CONFIG = Path.home()/".canopy-desk.json"
 def dependencies():
     global kb, mouse, sd, vosk, ImageGrab
     from pynput import keyboard as kb, mouse
-    import sounddevice as sd
+    import ctypes.util
+    original = ctypes.util.find_library
+    if sys.platform.startswith("linux") and getattr(sys,"frozen",False):
+        path = str(Path(sys._MEIPASS)/"libportaudio.so.2")
+        ctypes.util.find_library = lambda name: path if name=="portaudio" else original(name)
+    try:
+        import sounddevice as sd
+    finally:
+        ctypes.util.find_library = original
     import vosk
     from PIL import ImageGrab
 
 
 class Desk:
     def __init__(self, root):
+        self.local = local_ai.Engine()
         self.root = root
         root.title("Canopy Desk")
         root.configure(bg="#10212a", padx=20, pady=18)
@@ -56,9 +66,12 @@ class Desk:
             ttk.Button(root,text="Choose unpacked Vosk speech model…",command=self.choose).pack(fill="x")
         self.entry = self.field("Command · Enter to run after 2 seconds")
         self.entry.bind("<Return>",self.typed)
-        self.mode = ttk.Combobox(root,state="readonly",values=["Offline","Local vision","BYOK"])
+        self.mode = ttk.Combobox(root,state="readonly",values=["Offline","Local server","BYOK","On-device vision"])
         self.mode.pack(fill="x",pady=6)
         self.mode.bind("<<ComboboxSelected>>",self.defaults)
+        self.local_button = ttk.Button(root,text="On-device vision ready" if local_ai.installed() else "Download local vision (2.3 GB)",command=self.setup_local)
+        self.advanced = tk.Frame(root,bg="#10212a")
+        self.advanced.pack(fill="x")
         self.url = self.field("API base URL")
         self.model = self.field("Vision model")
         self.token = self.field("API key · memory only",show="*")
@@ -67,7 +80,7 @@ class Desk:
         self.defaults()
         self.log = tk.Text(root,width=47,height=8,wrap="word",bg="#193541",fg="white")
         self.log.pack(fill="both",expand=True,pady=8)
-        self.note("Focus a target app. F8 then say show grid, type hello or assist followed by a goal.")
+        self.note("Try your first command\n\n1. Open a blank document.\n2. Tap F8 and say “type hello”.\n3. Tap F8 again and say “select all”.\n\nPress F10 to stop.")
         self.listener = kb.GlobalHotKeys({"<f8>":lambda:self.events.put(self.listen),
             "<f9>":lambda:self.events.put(self.approve),"<f10>":lambda:self.events.put(self.stop)})
         self.listener.start()
@@ -75,17 +88,56 @@ class Desk:
         self.poll()
 
     def field(self,title,**kwargs):
-        tk.Label(self.root,text=title,bg="#10212a",fg="#a9cccf").pack(anchor="w",pady=(6,0))
-        widget = ttk.Entry(self.root,**kwargs)
+        parent = getattr(self,"advanced",self.root)
+        tk.Label(parent,text=title,bg="#10212a",fg="#a9cccf").pack(anchor="w",pady=(6,0))
+        widget = ttk.Entry(parent,**kwargs)
         widget.pack(fill="x")
         return widget
 
     def defaults(self,event=None):
         i = self.mode.current()
+        self.local_button.pack_forget()
+        if i==3:
+            self.advanced.pack_forget()
+            self.token.delete(0,"end")
+            self.local_button.pack(fill="x",before=self.log)
+            return
+        if i:
+            self.advanced.pack(fill="x",before=self.log)
+        else:
+            self.advanced.pack_forget()
         for box,value in [(self.url,["","http://127.0.0.1:11434/v1","https://api.openai.com/v1"][i]),
                           (self.model,["","gemma3:4b","gpt-4.1-mini"][i]),(self.token,"")]:
             box.delete(0,"end")
             box.insert(0,value)
+
+    def setup_local(self):
+        if self.stage!="idle":
+            return
+        if local_ai.installed():
+            self.note("On-device vision installed. Say assist followed by a goal.")
+            return
+        self.state("downloading")
+        serial = self.serial
+        def progress(msg):
+            if serial!=self.serial:
+                raise InterruptedError()
+            self.events.put(lambda:self.state(msg) if serial==self.serial else None)
+        def ready(_):
+            self.local_button.config(text="On-device vision ready")
+            self.note("Ready. Focus another app, tap F8 and say assist followed by a goal.")
+            self.finish()
+        self.worker(lambda:local_ai.install(progress),ready)
+
+    def local_task(self,goal):
+        if not local_ai.installed():
+            raise ValueError("Click Download local vision first.")
+        self.state("starting local vision")
+        def ready(api):
+            self.history=[]
+            self.api=(*api,goal)
+            self.review("Process your screen on this computer for up to 12 rounds?",self.capture)
+        self.worker(self.local.start,ready)
 
     def choose(self):
         path = filedialog.askdirectory()
@@ -133,6 +185,7 @@ class Desk:
 
     def close(self):
         self.stop()
+        self.local.close()
         self.listener.stop()
         self.root.destroy()
 
@@ -205,9 +258,11 @@ class Desk:
         if a=="assist":
             i = self.mode.current()
             if not i:
-                raise ValueError("Select Local vision or BYOK first")
+                raise ValueError("Choose On-device vision, Local server or BYOK first")
             self.repeat.set(False)
             self.ungrid()
+            if i==3:
+                return self.local_task(step["value"])
             self.api = (address(self.url.get(),i==1),self.model.get(),self.token.get() if i==2 else "",step["value"])
             self.history = []
             return self.review("Share screen and goal for up to 12 rounds with "+self.api[0]+"?",self.capture)
@@ -258,7 +313,11 @@ class Desk:
         elif a=="type":
             self.keys.type(v)
         elif a=="key":
-            if v in SHORTCUTS:
+            if v in WINDOWS:
+                modifier,key = WINDOWS[v]
+                with self.keys.pressed(getattr(kb.Key,modifier)):
+                    self.keys.tap(getattr(kb.Key,key,key))
+            elif v in SHORTCUTS:
                 with self.keys.pressed(kb.Key.cmd if sys.platform=="darwin" else kb.Key.ctrl):
                     self.keys.tap(SHORTCUTS[v])
             else:
@@ -298,6 +357,9 @@ class Desk:
 if __name__=="__main__":
     if sys.platform.startswith("linux") and os.getenv("XDG_SESSION_TYPE")=="wayland":
         sys.exit("Choose an X11 desktop session to use Canopy.")
+    if sys.platform=="win32":
+        import ctypes
+        ctypes.windll.user32.SetProcessDPIAware()
     dependencies()
     if "--verify" in sys.argv:
         vosk.Model(str(BUNDLED))
@@ -306,6 +368,9 @@ if __name__=="__main__":
     window = tk.Tk()
     app = Desk(window)
     if "--smoke" in sys.argv:
+        for i in (1,2,3,0):
+            app.mode.current(i)
+            app.defaults()
         app.submit("show grid")
         app.submit("zoom five")
         assert app.rect == cell(app.screen,5)
@@ -314,6 +379,10 @@ if __name__=="__main__":
         app.stop()
         window.after(500,app.close)
     window.mainloop()
+
+
+
+
 
 
 

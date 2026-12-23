@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import sys
 import re
 import urllib.request
 from urllib.parse import urlsplit
@@ -9,6 +10,10 @@ SHORTCUTS = dict(zip("copy cut paste undo save find refresh".split(), "cxvz sfr"
 SHORTCUTS.update({"select all":"a", "new tab":"t", "address bar":"l", "bold":"b",
                   "italic":"i", "underline":"u", "new window":"n", "print":"p"})
 KEYS = "enter tab space escape backspace left right up down home end".split()
+WINDOWS = {"back":("alt","left"), "forward":("alt","right"), "next tab":("ctrl","tab"),
+           "switch window":("alt","tab"), "redo":("ctrl","y")}
+if sys.platform=="win32":
+    KEYS.extend(WINDOWS)
 POINTER = ("click", "double click", "right click", "move")
 SCROLL = ("scroll up", "scroll down")
 NUMBERS = "zero one two three four five six seven eight nine".split()
@@ -81,12 +86,16 @@ Use done to report success or a blocker."""
     body = {"model":model,"messages":[{"role":"system","content":prompt},
         {"role":"user","content":[{"type":"text","text":goal+" previous actions "+json.dumps(history)},
         {"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"+data}}]}]}
+    if model=="canopy":
+        body.update(response_format={"type":"json_object"},temperature=0,max_tokens=320)
     headers = {"Content-Type":"application/json"}
     if token:
         headers["Authorization"] = "Bearer "+token
     req = urllib.request.Request(url,json.dumps(body).encode(),headers)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
-    with opener.open(req,timeout=75) as response:
+    with opener.open(req,timeout=180) as response:
         raw = json.loads(response.read(2000000))["choices"][0]["message"]["content"]
     return validate(json.loads(raw))
+
+
 

@@ -31,5 +31,6 @@ if sys.platform == "darwin":
     PyInstaller.__main__.run(["--noconfirm",str(path)])
 else:
     if sys.platform.startswith("linux"):
-        args += ["--add-binary","/usr/lib/x86_64-linux-gnu/libportaudio.so.2:."]
+        args += ["--hidden-import","pynput.keyboard._xorg","--hidden-import","pynput.mouse._xorg","--hidden-import","pynput._util.xorg","--add-binary","/usr/lib/x86_64-linux-gnu/libportaudio.so.2:."]
     PyInstaller.__main__.run(args+["--onefile","canopy.py"])
+
