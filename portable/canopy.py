@@ -10,6 +10,7 @@ from pathlib import Path
 
 from core import parse, cell, address, plan, SHORTCUTS, POINTER, SCROLL
 
+BUNDLED = Path(__file__).resolve().parent / "speech"
 CONFIG = Path.home()/".canopy-desk.json"
 
 
@@ -40,7 +41,7 @@ class Desk:
             self.settings = json.loads(CONFIG.read_text())
         except (OSError,ValueError):
             pass
-        self.path = self.settings.get("speech","")
+        self.path = str(BUNDLED) if BUNDLED.is_dir() else self.settings.get("speech","")
         tk.Label(root,text="C A N O P Y    /    DESKTOP",fg="#82f5c9",bg="#10212a").pack(anchor="w")
         self.status = tk.Label(root,text="Ready",fg="white",bg="#10212a",font=("Helvetica",17))
         self.status.pack(anchor="w",pady=10)
@@ -49,7 +50,10 @@ class Desk:
         for label,fn in [("F8 Listen",self.listen),("F9 Approve",self.approve),("F10 Stop",self.stop)]:
             ttk.Button(bar,text=label,command=fn).pack(side="left",expand=True,fill="x")
         ttk.Checkbutton(root,text="Keep listening between commands",variable=self.repeat).pack(fill="x",pady=6)
-        ttk.Button(root,text="Choose unpacked Vosk speech model…",command=self.choose).pack(fill="x")
+        if BUNDLED.is_dir():
+            ttk.Label(root,text="Offline speech ready  ·  English (US)").pack(fill="x")
+        else:
+            ttk.Button(root,text="Choose unpacked Vosk speech model…",command=self.choose).pack(fill="x")
         self.entry = self.field("Command · Enter to run after 2 seconds")
         self.entry.bind("<Return>",self.typed)
         self.mode = ttk.Combobox(root,state="readonly",values=["Offline","Local vision","BYOK"])
@@ -295,6 +299,10 @@ if __name__=="__main__":
     if sys.platform.startswith("linux") and os.getenv("XDG_SESSION_TYPE")=="wayland":
         sys.exit("Choose an X11 desktop session to use Canopy.")
     dependencies()
+    if "--verify" in sys.argv:
+        vosk.Model(str(BUNDLED))
+        Path("verified.txt").write_text("Speech model loaded")
+        sys.exit(0)
     window = tk.Tk()
     app = Desk(window)
     if "--smoke" in sys.argv:
@@ -306,6 +314,7 @@ if __name__=="__main__":
         app.stop()
         window.after(500,app.close)
     window.mainloop()
+
 
 
 

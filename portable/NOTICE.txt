@@ -1,0 +1,6 @@
+Canopy Desk — MIT, see LICENSE.
+Vosk small US English 0.15 speech model and Vosk API — Apache License 2.0
+https://alphacephei.com/vosk/models
+https://www.apache.org/licenses/LICENSE-2.0
+Python, Tcl/Tk, Pillow, pynput, sounddevice and bundled dependencies retain their respective licenses.
+Source and build instructions: https://github.com/gabecodez/canopy-desk
