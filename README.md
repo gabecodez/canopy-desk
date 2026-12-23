@@ -1,49 +1,38 @@
 # Canopy Desk
 
-Control Windows, macOS and Linux X11 by voice. Point at anything with a numbered grid, dictate into an app, or ask a vision model to work through a task with you. Independent MIT-licensed project inspired by [Skydive](https://openai.com/index/meet-skydive/). Unaffiliated with OpenAI.
+[Website and command guide](https://gabecodez.github.io/canopy-desk/) · [Release files](https://github.com/gabecodez/canopy-desk/releases/latest)
 
-[Download Canopy.exe](https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy.exe) · [Source](https://github.com/gabecodez/canopy-desk)
+Open-source voice control for your desktop. Every desktop package includes offline US English speech recognition. You can use every feature locally, including screen analysis. The optional vision model needs a one-time download.
 
-[Try the interactive demo](https://gabecodez.github.io/canopy-desk/) · [macOS and Linux setup](portable/README.md) · [Portable preview source](https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy-portable.zip)
+| Platform | Download | Start |
+| --- | --- | --- |
+| Windows x64 | [Canopy.exe](https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy.exe) | Double-click the file. |
+| Mac with Apple Silicon | [Canopy-Mac-ARM64.zip](https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy-Mac-ARM64.zip) | Open the ZIP and move Canopy to Applications. |
+| Linux x64 X11 | [Canopy-Linux-x64.tar.gz](https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy-Linux-x64.tar.gz) | Extract the archive and open Canopy. |
 
-The following instructions cover Windows. The portable preview uses Vosk and a separate Python interface. See its guide for supported commands and permissions.
+Preview builds. Windows is unsigned. macOS is ad-hoc signed and unnotarized. System security settings may prevent launch. Grant microphone access when prompted. On Mac also allow Accessibility and Input Monitoring, and Screen Recording for vision. Restart after permission changes. Use Fn with the shortcuts if your keyboard defaults to media controls. Wayland is unsupported.
 
 ## First minute
 
-1. Run the portable executable on Windows 10 or 11 x64 with .NET Framework 4.8 and the US English desktop speech recognizer. The binary is unsigned. Windows may display a warning. You can also build from source below.
-2. Open a blank Notepad document. With the document focused, tap **F8**, say **type hello world**, and pause. Recognition runs on the computer. Allow desktop microphone access in Windows settings if needed.
-3. Press **F8** again and say **select all**. Try **undo** or **press end**. To skip pressing F8 between commands, enable **Keep listening** before starting. Say **stop** between commands or press **F10** to disarm.
-4. Try **show grid**. Say **zoom five** to subdivide the center rectangle. **Click two** clicks the upper middle cell. **Move two** only positions the pointer. **Hide grid** dismisses it.
-
-You can also type commands and click Run. Focus the target before switching to Canopy. If Windows reserves a shortcut, use the buttons. Keep listening has no wake word. Nearby voices and computer audio can trigger actions. Use it in a quiet room and turn it off when finished.
-
-## Offline vocabulary
-
-| Task | Say |
-| --- | --- |
-| Mouse | click, double click, right click, scroll up, scroll down |
-| Edit | type followed by text, select all, copy, paste, cut, undo, redo, save, find, bold, italic, underline, print, new window |
-| Navigate | left, right, up, down, home, end, tab, backspace, space, enter, escape |
-| Browser and windows | address bar, new tab, next tab, back, forward, refresh, switch window |
-
-Direct commands run immediately. Scrolling uses the pointer location. Grid and vision use the primary screen. Speech can mishear you. Avoid sensitive fields, terminals and destructive actions. Elevated windows, games, remote desktops and some custom input controls may ignore simulated input.
+1. Focus a blank document. Tap F8 and say **type hello world**.
+2. Tap F8 again and say **select all**.
+3. Try **show grid**, **zoom five**, then **move two**. Say **click two** instead to click the center of the top middle region.
+4. F10 stops listening and cancels pending work. Direct commands execute immediately. Keep listening has no wake word, so nearby speech can trigger actions.
 
 ## Visual assistance
 
-Choose a backend. Speech stays on the computer in both modes.
+- **On-device vision** runs Qwen3-VL 2B Q8 via llama.cpp on your computer. Select it and click **Download local vision** once. Leave the app open for the roughly 2.3 GB transfer from GitHub and Hugging Face. Files are checked against pinned SHA-256 hashes. After setup, inference works offline. The local server runs on loopback and exits when the app closes. Older CPUs, low memory and older Linux distributions may prevent model startup.
+- **Local server** connects to your own loopback Chat Completions endpoint, including Ollama. Ensure your server processes requests locally.
+- **BYOK** uses an HTTPS vision provider and a session-only key. Only this mode requires a provider account. Check the endpoint and costs.
 
-- **Local vision** defaults to Ollama. With Ollama running, install the example model with `ollama pull gemma3:4b`. Use `http://127.0.0.1:11434/v1` and `gemma3:4b`, or enter a loopback URL and model name for another local server. Use a server you trust to process requests locally.
-- **BYOK** defaults to `https://api.openai.com/v1` and `gpt-4.1-mini`. Enter your API key, or set a compatible HTTPS base URL and vision model before entering its key. Check the host before approving. Provider charges may apply.
+Say **assist find the search box**. F9 approves sharing the desktop, goal and action history with your selected model for up to 12 rounds. Each proposed step requires separate approval. Check focus and pointer location before approving. Models can misread screens. Avoid terminals, password prompts and private notifications. F10 cannot undo past actions or recall requests. Use a single display.
 
-Focus an app and say **assist find the search box and type forest trails**. F9 first approves sharing your goal and primary screen for this task. Canopy hides its panel during capture. The model sees a fresh JPEG and action history each round. Review the proposal, including the pointer location for clicks. F9 approves one action. F10 cancels remaining work. The task ends after 12 rounds or when the model reports completion. Start a new task to change direction.
+The optional model files live in the .canopy-desk/vision-b13638 folder inside your home folder. Close the app before deleting that folder to reclaim space.
 
-Only use this with non-sensitive screens. Notifications and newly opened windows can appear in subsequent captures. Screen text can mislead a model, and controls can move after capture. Approval cannot undo completed input. Check the actual outcome.
+## Development
 
-The endpoint must accept Chat Completions with image_url data URLs and return a single JSON action in message content. Small models may struggle with coordinates or output formatting. Unsupported actions stop the task. See Planner.cs for the protocol. The app saves the mode, base URL and model under %LOCALAPPDATA%\CanopyDesk on visual requests. Keys and activity logs stay in memory. No built-in telemetry or microphone recordings.
+[Build instructions](portable/README.md) · [Packaging workflow](.github/workflows/bundle.yml)
 
-## Build and test
+The portable Python code powers all three downloads starting in v0.3.0. The original Windows C# edition remains available in the repository and v0.2.0 release.
 
-From a PowerShell prompt in the checkout run `.\build.ps1 -Test`. The script uses the Windows .NET Framework C# compiler and writes `bin\Canopy.exe`. No NuGet packages required. Tests cover command parsing, grid geometry, action validation, a simulated vision request, UI construction and synthesized English speech. Speech tests need the Windows English speech components. To check the binary against the release checksum, run `Get-FileHash .\Canopy.exe`.
-
-Canopy.cs owns the window, recording and approval loop. Desktop.cs handles the grid, capture and input. Planner.cs parses commands and talks to models. Tests.cs runs with `--test`.
-
+Canopy is independent MIT-licensed software. Bundled components retain their licenses. See [notices](portable/NOTICE.txt), [Vosk models](https://alphacephei.com/vosk/models), [llama.cpp](https://github.com/ggml-org/llama.cpp) and [Qwen model](https://huggingface.co/ggml-org/Qwen3-VL-2B-Instruct-GGUF).

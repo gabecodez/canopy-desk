@@ -20,10 +20,10 @@
 </nav></header>
 <main id="main">
 <div class="hero wrap">
-<div><a class="version" href="https://github.com/gabecodez/canopy-desk/releases/tag/v0.2.0"><i></i> v0.2.0 &nbsp; · &nbsp; macOS &amp; Linux preview ↗</a>
+<div><a class="version" href="https://github.com/gabecodez/canopy-desk/releases/tag/v0.3.0"><i></i> v0.3.0 &nbsp; · &nbsp; Offline speech included ↗</a>
 <h1>Your desktop,<br><em>by voice.</em></h1>
 <p>Write a sentence, switch tabs or click a tiny button. Canopy turns speech into desktop actions, even when you’re offline.</p>
-<div class="actions"><a class="pill" href="#install">Get Canopy free ↓</a><a href="#commands">Explore commands →</a></div>
+<div class="actions"><a class="pill" id="primary" href="#install">Get Canopy free ↓</a><a href="#commands">Explore commands →</a></div>
 <small>Windows &nbsp; / &nbsp; macOS &nbsp; / &nbsp; Linux X11</small></div>
 <section id="demo" aria-label="Interactive desktop simulation">
 <div class="screen">
@@ -50,35 +50,30 @@
 </section>
 <section id="privacy"><div class="wrap block"><small>Data &amp; permissions</small><h2>Choose where the work happens.</h2>
 <div class="cols">
-<article><span>01</span><h3>Offline speech</h3><p>Windows uses its desktop recognizer. macOS and Linux use a downloaded Vosk model. Direct commands run immediately. No account or screen sharing required.</p></article>
-<article><span>02</span><h3>Local vision</h3><p>Connect a vision model on your machine. Canopy sends your goal, screenshots and action history to a loopback server. Check that your server processes them locally.</p></article>
+<article><span>01</span><h3>Offline speech</h3><p>All three apps include Vosk for US English voice control. Direct commands run immediately. No account or screen sharing required.</p></article>
+<article><span>02</span><h3>Local vision</h3><p>Choose On-device vision for a one-time download. Qwen runs on your computer through llama.cpp. Screen images, goals and action history stay on your device.</p></article>
 <article><span>03</span><h3>Bring your own key</h3><p>Choose a compatible HTTPS provider. It receives the same visual context and may charge for requests. Canopy keeps your API key in memory for the session.</p></article>
 </div>
 <details><summary>How do I set up a vision model?</summary>
-<p>For Ollama, run <code>ollama pull gemma3:4b</code> with the server running. Choose Local vision, enter <code>http://127.0.0.1:11434/v1</code> and select <code>gemma3:4b</code>. For BYOK, check the endpoint before entering your key. The provider must accept Chat Completions with inline images.</p>
+<p>Select <strong>On-device vision</strong>, then <strong>Download local vision</strong>. Keep Canopy open until it says ready. The first download needs internet. After that you can work offline, including screen tasks. Model speed depends on available memory and hardware.</p><p>Already running a compatible model? Choose Local server to connect to it instead. For BYOK, check the endpoint before entering your key. The provider must accept Chat Completions with inline images.</p>
 <p>Say “assist find the search box”. F9 first approves capture for up to 12 rounds, then approves each proposed action separately. Hide private windows and notifications first. Review the target before every step. F10 stops further work but cannot undo input or recall requests.</p></details>
 </div></section>
 <section id="install" class="wrap block"><small>Get Canopy Desk</small><h2>Start on your computer.</h2>
 <div class="seg" id="systems"><button aria-pressed="true">Windows</button><button aria-pressed="false">macOS</button><button aria-pressed="false">Linux X11</button></div>
 <div class="setup">
 <div id="instructions">
-<article><h3>Windows 10 or 11 · x64</h3><p>Use .NET Framework 4.8 and the US English desktop speech recognizer. This portable executable is unsigned. Check the release details before running it.</p><a class="pill" href="https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy.exe">Download Canopy.exe ↓</a></article>
-<article hidden><h3>macOS · source preview</h3><p>Install Python 3.11 with Tk from <a href="https://www.python.org/downloads/macos/">Python.org</a>. Allow Terminal or Python microphone, accessibility and input monitoring access. Vision also needs screen recording permission. Restart after permission changes.</p></article>
-<article hidden><h3>Linux X11 · source preview</h3><p>Choose an X11 session. Wayland is unsupported. On Debian 12 install the prerequisites first.</p><pre><code>sudo apt install python3 python3-venv python3-tk libportaudio2 unzip</code></pre></article>
-<div id="portable" hidden><a class="pill" href="https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy-portable.zip">Download source ZIP ↓</a>
-<p>Extract the archive. In the folder containing canopy.py, run these commands using Python 3.11.</p>
-<pre><code id="shell">python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python canopy.py</code></pre><button id="copy">Copy commands</button>
-<p>Extract the <a href="https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip">US English Vosk model</a>. Choose the folder containing am and conf in Canopy.</p></div>
-</div>
-<div><h3>Your first minute</h3><ol><li>Open a blank text document and focus it.</li><li>Tap F8, say “type hello world” and pause.</li><li>Tap F8 again. Say “select all”.</li><li>Try “show grid”, then “zoom five” and “move two”. Use F10 to stop.</li></ol><a href="https://github.com/gabecodez/canopy-desk/releases">Release notes &amp; files ↗</a></div>
+<article><h3>Windows · 64-bit</h3><p>Download Canopy.exe and double-click it. Allow microphone access when prompted. The app is unsigned and Windows may show a warning.</p><a class="pill" href="https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy.exe">Download for Windows ↓</a></article>
+<article hidden><h3>Mac · Apple Silicon</h3><p>Open the ZIP and drag Canopy to Applications. Grant microphone, accessibility and input monitoring permissions. Vision also needs screen recording access. This preview is not notarized and macOS may block it.</p><a class="pill" href="https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy-Mac-ARM64.zip">Download for Mac ↓</a></article>
+<article hidden><h3>Linux · x64 X11</h3><p>Extract the archive in your file manager and double-click Canopy. Use an X11 session. Wayland is unsupported. Tested on Ubuntu 22.04 with a virtual display.</p><a class="pill" href="https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy-Linux-x64.tar.gz">Download for Linux ↓</a></article>
+<p>US English speech is built in. No account, Python setup or terminal commands. Optional on-device vision downloads about 2.3 GB once.</p>
+</div><div><h3>Your first minute</h3><ol><li>Open a blank text document and focus it.</li><li>Tap F8, say “type hello world” and pause.</li><li>Tap F8 again. Say “select all”.</li><li>Try “show grid”, then “zoom five” and “move two”. Use F10 to stop.</li></ol><a href="https://github.com/gabecodez/canopy-desk/releases">Release notes &amp; files ↗</a></div>
 </div></section>
 <section class="wrap block" id="faq"><small>Help</small><h2>Common questions</h2>
 <details><summary>Can I use Canopy hands-free?</summary><p>Enable Keep listening before pressing F8. Canopy listens again after direct commands without a wake word. Nearby voices can trigger actions. Say “stop” between commands or press F10. Vision approvals still require a key or button.</p></details>
-<details><summary>Why isn’t F8 working?</summary><p>Try Fn + F8 on keyboards with media keys, or use Listen in the app. Check the default microphone, system permissions and your installed speech model. Make sure the target app has focus.</p></details>
+<details><summary>Why isn’t F8 working?</summary><p>Try Fn + F8 on keyboards with media keys, or use Listen in the app. Check the default microphone, system permissions and the selected input device. Make sure the target app has focus.</p></details>
 <details><summary>Does it work across multiple monitors?</summary><p>The Windows grid and vision controls target the primary screen. Use one display for the macOS and Linux preview. Try a blank document before working in other apps.</p></details>
 <details><summary>Is Canopy free to use and modify?</summary><p>Yes. The app is released under the <a href="https://github.com/gabecodez/canopy-desk/blob/main/LICENSE">MIT license</a>. External models have their own terms. Canopy is independent and unaffiliated with OpenAI.</p></details>
 </section></main>
 <footer class="wrap"><a class="brand" href="./"><img src="mark.svg" width="32" height="32" alt="">Canopy Desk</a><a href="https://github.com/gabecodez/canopy-desk/issues">Report an issue ↗</a><a href="#main">Back to top ↑</a></footer>
 </body></html>
+

@@ -152,21 +152,12 @@ render();
 
 choices('#systems',i=>{
   all('#instructions article').forEach((panel,j)=>panel.hidden=i!==j);
-  $('#portable').hidden=i===0;
 });
-$('#copy').onclick=async()=>{
-  try{
-    await navigator.clipboard.writeText($('#shell').textContent);
-    $('#copy').textContent='Copied ✓';
-  } catch {
-    const range=document.createRange();
-    range.selectNodeContents($('#shell'));
-    window.getSelection().removeAllRanges();
-    window.getSelection().addRange(range);
-    $('#copy').textContent='Selected · use Ctrl+C or ⌘C';
-  }
-  setTimeout(()=>$('#copy').textContent='Copy commands',3000);
-};
-
-
-
+const platform=navigator.userAgentData?.platform || navigator.platform || '';
+const recommended=/win/i.test(platform)?0:/mac/i.test(platform)&&navigator.maxTouchPoints<2?1:/linux x86_64/i.test(navigator.platform)&&!/Android/i.test(navigator.userAgent)?2:-1;
+if(recommended>=0){
+  all('#systems button')[recommended].click();
+  const download=all('#instructions .pill')[recommended];
+  $('#primary').textContent=download.textContent;
+  $('#primary').href=download.href;
+}
