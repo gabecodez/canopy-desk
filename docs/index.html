@@ -3,12 +3,38 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Canopy Desk — Open-source voice control for your computer</title>
-<meta name="description" content="Control Windows, macOS and Linux X11 by voice. Try the mouse grid, explore commands and install Canopy Desk with offline speech or optional vision models.">
+<title>Canopy Desk | Offline Voice Control for Windows, Mac &amp; Linux</title>
+<meta name="description" content="Click with a numbered mouse grid, dictate text and navigate apps by voice. Canopy Desk is free and open source, with offline US English speech recognition.">
+<link rel="canonical" href="https://gabecodez.github.io/canopy-desk/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Canopy Desk">
+<meta property="og:url" content="https://gabecodez.github.io/canopy-desk/">
+<meta property="og:title" content="Click without a mouse | Canopy Desk">
+<meta property="og:description" content="Explore the mouse grid demo without a microphone. Get free offline dictation and voice commands for Windows, macOS and Linux X11.">
+<meta property="og:image" content="https://gabecodez.github.io/canopy-desk/preview.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Canopy Desk showing a numbered mouse grid over a mountain lake.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Canopy Desk",
+  "url": "https://gabecodez.github.io/canopy-desk/",
+  "image": "https://gabecodez.github.io/canopy-desk/preview.png",
+  "description": "Open-source desktop voice control with offline US English dictation, a numbered mouse grid and keyboard shortcuts.",
+  "applicationCategory": "UtilitiesApplication",
+  "operatingSystem": ["Windows x64", "macOS (Apple Silicon)", "Linux x64 (X11)"],
+  "license": "https://github.com/gabecodez/canopy-desk/blob/main/LICENSE",
+  "downloadUrl": "https://gabecodez.github.io/canopy-desk/#install",
+  "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}
+}
+</script>
 <meta name="theme-color" content="#f8f8ef">
 <link rel="icon" href="mark.svg">
-<link rel="stylesheet" href="site.css">
-<script defer src="site.js"></script>
+<link rel="stylesheet" href="site.css?v=2">
+<script defer src="site.js?v=2"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -20,37 +46,96 @@
 </nav></header>
 <main id="main">
 <div class="hero wrap">
-<div><a class="version" href="https://github.com/gabecodez/canopy-desk/releases/tag/v0.3.0"><i></i> v0.3.0 &nbsp; · &nbsp; Offline speech included ↗</a>
-<h1>Your desktop,<br><em>by voice.</em></h1>
-<p>Write a sentence, switch tabs or click a tiny button. Canopy turns speech into desktop actions, even when you’re offline.</p>
+<div><a class="version" href="https://github.com/gabecodez/canopy-desk/releases/tag/v0.3.0"><i></i> v0.3.0 &nbsp; · &nbsp; Free &amp; open source ↗</a>
+<h1>Click without <br><em>a mouse.</em></h1>
+<p>Say “show grid” to number your screen, then “click five” to click the center. Canopy Desk also lets you scroll and dictate text by voice, even offline.</p>
 <div class="actions"><a class="pill" id="primary" href="#install">Get Canopy free ↓</a><a href="#commands">Explore commands →</a></div>
-<small>Windows &nbsp; / &nbsp; macOS &nbsp; / &nbsp; Linux X11</small></div>
-<section id="demo" aria-label="Interactive desktop simulation">
+<small>Windows &nbsp; / &nbsp; macOS &nbsp; / &nbsp; Linux&nbsp;X11</small></div>
+<section id="demo" aria-label="Voice control demo for the mouse grid and dictation">
 <div class="screen">
 <div class="bar"><span class="dots">● ● ●</span> Canopy · Playground <span>⌁</span></div>
 <div id="scene">
-<div id="grid" aria-label="Number grid"></div>
+<div id="grid" aria-label="Number grid">
+<button disabled>1</button><button disabled>2</button><button disabled>3</button><button disabled>4</button><button disabled>5</button><button disabled>6</button><button disabled>7</button><button disabled>8</button><button disabled>9</button>
+</div>
 <div id="note" hidden><b>Field notes</b><p id="writing"></p></div>
 <div id="pin" hidden></div>
 </div>
-<div class="speech"><span class="wave" aria-hidden="true">▂▅▇▃▆▂</span><output id="spoken">“Show grid”</output><button id="reset">↺ Reset</button></div>
+<div class="speech"><span class="wave" aria-hidden="true">▂▅▇▃▆▂</span><output id="spoken">“Show grid”</output><button id="reset" hidden>↺ Reset</button></div>
 </div>
-<div class="demo-controls"><div class="seg" id="modes"><button aria-pressed="true">Point</button><button aria-pressed="false">Dictate</button></div><button class="next" id="next">Try “zoom five” →</button></div>
-<p id="hint">Choose a square to zoom, then another to click. No mic needed.</p>
+<div class="demo-controls" hidden><div class="seg" id="modes"><button aria-pressed="true">Point</button><button aria-pressed="false">Dictate</button></div><button class="next" id="next">Try “zoom five” →</button></div>
+<p id="hint">In the app, say “zoom five” to divide the middle square into nine smaller targets.</p>
 </section></div>
 <div class="strip"><div class="wrap"><strong>Start with three keys</strong><span><kbd>F8</kbd> Listen</span><span><kbd>F9</kbd> Approve a vision step</span><span><kbd>F10</kbd> Stop</span></div></div>
 <section class="wrap block" id="commands">
-<small>Command library</small><h2>What can I say?</h2>
-<p>Focus an app, tap F8 and speak. Pick a command to see how it works. These controls use local speech recognition.</p>
+<small>Command library</small><h2>Voice commands for Canopy Desk</h2>
+<p>Tap F8 before each command. To try offline dictation, open a blank document in a word processor and say “type meet me by the lake”. Then try “select all” and “bold”.</p>
+<div id="command-browser" hidden>
 <div class="tools"><input id="search" type="search" placeholder="Search commands…" aria-label="Search commands">
 <select id="platform" aria-label="Filter by platform"><option>All platforms</option><option>Windows</option><option>macOS</option><option>Linux X11</option></select></div>
 <div id="categories" class="seg"></div>
 <div class="library"><div><div id="results"></div><p role="status" id="count"></p></div>
 <aside><small>Try saying</small><h3 id="phrase"></h3><p id="tip"></p><span id="availability"></span><hr><a href="#install">Set up voice control ↓</a></aside></div>
+</div>
+<details id="reference">
+<summary>Full list of voice commands and what they do</summary>
+<section><h3>Pointer</h3><dl>
+<dt>show grid</dt><dd>Divide your display into nine numbered areas.</dd>
+<dt>zoom five</dt><dd>With the grid open, subdivide the middle square. Use any number from one to nine.</dd>
+<dt>move two</dt><dd>Move to the top middle square of the grid without clicking.</dd>
+<dt>click two</dt><dd>Click the center of square two. Use a number from one through nine.</dd>
+<dt>hide grid</dt><dd>Dismiss the grid without clicking.</dd>
+<dt>click</dt><dd>Click at the current pointer location.</dd>
+<dt>double click</dt><dd>Double-click at the current pointer location.</dd>
+<dt>right click</dt><dd>Open a context menu at the pointer.</dd>
+<dt>scroll down</dt><dd>Scroll down over the area under the pointer.</dd>
+<dt>scroll up</dt><dd>Scroll up over the area under the pointer.</dd>
+</dl></section>
+<section><h3>Writing</h3><dl>
+<dt>type hello world</dt><dd>Replace “hello world” with your own text. Focus a text field first.</dd>
+<dt>select all</dt><dd>Select the contents of the focused field or document.</dd>
+<dt>copy</dt><dd>Copy the current selection.</dd>
+<dt>cut</dt><dd>Cut the selection to the clipboard.</dd>
+<dt>paste</dt><dd>Insert the contents of the clipboard.</dd>
+<dt>undo</dt><dd>Undo the last edit.</dd>
+<dt>redo</dt><dd>Redo the last edit. <small>Windows only</small></dd>
+<dt>bold</dt><dd>Toggle bold formatting.</dd>
+<dt>italic</dt><dd>Toggle italics.</dd>
+<dt>underline</dt><dd>Toggle underlining.</dd>
+<dt>save</dt><dd>Save the current document.</dd>
+<dt>print</dt><dd>Open the print dialog.</dd>
+<dt>backspace</dt><dd>Delete the selection or the preceding character.</dd>
+<dt>space</dt><dd>Insert a space.</dd>
+</dl></section>
+<section><h3>Navigation</h3><dl>
+<dt>new tab</dt><dd>Open a tab in the active browser.</dd>
+<dt>new window</dt><dd>Ask the current app for a new window or document.</dd>
+<dt>address bar</dt><dd>Focus the browser address bar.</dd>
+<dt>find</dt><dd>Search in the current document or page.</dd>
+<dt>refresh</dt><dd>Reload the current page.</dd>
+<dt>back</dt><dd>Navigate back. <small>Windows only</small></dd>
+<dt>forward</dt><dd>Navigate forward. <small>Windows only</small></dd>
+<dt>next tab</dt><dd>Switch to the next tab. <small>Windows only</small></dd>
+<dt>switch window</dt><dd>Switch to the previous window. <small>Windows only</small></dd>
+<dt>enter</dt><dd>Press Return. This can submit a form.</dd>
+<dt>escape</dt><dd>Dismiss a menu or dialog.</dd>
+<dt>tab</dt><dd>Move focus to the next control.</dd>
+<dt>home</dt><dd>Send the Home key.</dd>
+<dt>end</dt><dd>Send the End key.</dd>
+<dt>left</dt><dd>Press the left arrow key.</dd>
+<dt>right</dt><dd>Press the right arrow key.</dd>
+<dt>up</dt><dd>Press the up arrow key.</dd>
+<dt>down</dt><dd>Press the down arrow key.</dd>
+</dl></section>
+<section><h3>Listening</h3><dl>
+<dt>stop</dt><dd>Disarm continuous listening or dismiss the grid. Press F10 during a vision task.</dd>
+<dt>cancel</dt><dd>Stop listening between commands. F10 also cancels pending work.</dd>
+</dl></section>
+</details>
 </section>
-<section id="privacy"><div class="wrap block"><small>Data &amp; permissions</small><h2>Choose where the work happens.</h2>
+<section id="privacy"><div class="wrap block"><small>Data &amp; permissions</small><h2>How offline voice control works</h2>
 <div class="cols">
-<article><span>01</span><h3>Offline speech</h3><p>All three apps include Vosk for US English voice control. Direct commands run immediately. No account or screen sharing required.</p></article>
+<article><span>01</span><h3>Offline speech</h3><p>Canopy Desk uses Vosk to recognize US English on your computer. Dictation, mouse control and keyboard shortcuts work without an account, an internet connection or screen sharing.</p></article>
 <article><span>02</span><h3>Local vision</h3><p>Choose On-device vision for a one-time download. Qwen runs on your computer through llama.cpp. Screen images, goals and action history stay on your device.</p></article>
 <article><span>03</span><h3>Bring your own key</h3><p>Choose a compatible HTTPS provider. It receives the same visual context and may charge for requests. Canopy keeps your API key in memory for the session.</p></article>
 </div>
@@ -58,17 +143,19 @@
 <p>Select <strong>On-device vision</strong>, then <strong>Download local vision</strong>. Keep Canopy open until it says ready. The first download needs internet. After that you can work offline, including screen tasks. Model speed depends on available memory and hardware.</p><p>Already running a compatible model? Choose Local server to connect to it instead. For BYOK, check the endpoint before entering your key. The provider must accept Chat Completions with inline images.</p>
 <p>Say “assist find the search box”. F9 first approves capture for up to 12 rounds, then approves each proposed action separately. Hide private windows and notifications first. Review the target before every step. F10 stops further work but cannot undo input or recall requests.</p></details>
 </div></section>
-<section id="install" class="wrap block"><small>Get Canopy Desk</small><h2>Start on your computer.</h2>
-<div class="seg" id="systems"><button aria-pressed="true">Windows</button><button aria-pressed="false">macOS</button><button aria-pressed="false">Linux X11</button></div>
+<section id="install" class="wrap block"><small>Desktop apps · Preview</small><h2>Download Canopy Desk</h2>
+<div class="seg" id="systems" hidden><button aria-pressed="true">Windows</button><button aria-pressed="false">macOS</button><button aria-pressed="false">Linux X11</button></div>
 <div class="setup">
 <div id="instructions">
 <article><h3>Windows · 64-bit</h3><p>Download Canopy.exe and double-click it. Allow microphone access when prompted. The app is unsigned and Windows may show a warning.</p><a class="pill" href="https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy.exe">Download for Windows ↓</a></article>
-<article hidden><h3>Mac · Apple Silicon</h3><p>Open the ZIP and drag Canopy to Applications. Grant microphone, accessibility and input monitoring permissions. Vision also needs screen recording access. This preview is not notarized and macOS may block it.</p><a class="pill" href="https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy-Mac-ARM64.zip">Download for Mac ↓</a></article>
-<article hidden><h3>Linux · x64 X11</h3><p>Extract the archive in your file manager and double-click Canopy. Use an X11 session. Wayland is unsupported. Tested on Ubuntu 22.04 with a virtual display.</p><a class="pill" href="https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy-Linux-x64.tar.gz">Download for Linux ↓</a></article>
+<article><h3>Mac · Apple Silicon</h3><p>Open the ZIP and drag Canopy to Applications. Grant microphone, accessibility and input monitoring permissions. Vision also needs screen recording access. This preview is not notarized and macOS may block it.</p><a class="pill" href="https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy-Mac-ARM64.zip">Download for Mac ↓</a></article>
+<article><h3>Linux · x64 X11</h3><p>Extract the archive in your file manager and double-click Canopy. Use an X11 session. Wayland is unsupported. Tested on Ubuntu 22.04 with a virtual display.</p><a class="pill" href="https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy-Linux-x64.tar.gz">Download for Linux ↓</a></article>
 <p>US English speech is built in. No account, Python setup or terminal commands. Optional on-device vision downloads about 2.3 GB once.</p>
 </div><div><h3>Your first minute</h3><ol><li>Open a blank text document and focus it.</li><li>Tap F8, say “type hello world” and pause.</li><li>Tap F8 again. Say “select all”.</li><li>Try “show grid”, then “zoom five” and “move two”. Use F10 to stop.</li></ol><a href="https://github.com/gabecodez/canopy-desk/releases">Release notes &amp; files ↗</a></div>
 </div></section>
-<section class="wrap block" id="faq"><small>Help</small><h2>Common questions</h2>
+<section class="wrap block" id="faq"><small>Help</small><h2>Frequently asked questions</h2>
+<details><summary>How do I click a small button by voice?</summary><p>Say “show grid” and find the square that contains the button. If it’s in the center square, say “zoom five”. Repeat with the new square number until the target fills most of a square. Say “click” followed by the square number. To check the pointer position first, say “move” and the number, then “click” when you’re ready. <a href="#demo">Try the mouse grid</a> without a microphone.</p></details>
+<details><summary>Do I need to download an AI model for dictation?</summary><p>No. All three <a href="#install">desktop downloads</a> include US English speech recognition. The optional vision model is for tasks that involve reading your screen, such as finding a search box.</p></details>
 <details><summary>Can I use Canopy hands-free?</summary><p>Enable Keep listening before pressing F8. Canopy listens again after direct commands without a wake word. Nearby voices can trigger actions. Say “stop” between commands or press F10. Vision approvals still require a key or button.</p></details>
 <details><summary>Why isn’t F8 working?</summary><p>Try Fn + F8 on keyboards with media keys, or use Listen in the app. Check the default microphone, system permissions and the selected input device. Make sure the target app has focus.</p></details>
 <details><summary>Does it work across multiple monitors?</summary><p>The Windows grid and vision controls target the primary screen. Use one display for the macOS and Linux preview. Try a blank document before working in other apps.</p></details>
