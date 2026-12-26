@@ -118,6 +118,7 @@ fn sprout(ui: &mut Ui, rect: Rect, active: bool, speaking: bool, level: f32, mot
 }
 impl Desk {
     fn layout_window(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        #[cfg(target_os = "linux")]
         let compact = self.page == Page::Bubble;
         let screen = ctx.input(|i| i.viewport().monitor_size.unwrap_or(vec2(1280., 800.)));
         let current = ctx.input(|i| i.viewport().outer_rect);
@@ -127,7 +128,9 @@ impl Desk {
             Page::Settings => vec2(414., 600.),
             Page::Review => vec2(
                 414.,
-                if matches!(self.pending, Some(Approval::Launch(_))) || self.review.len() > 160 {
+                if matches!(&self.pending, Some(Approval::Launch(choices)) if choices.len()>1)
+                    || self.review.len() > 160
+                {
                     420.
                 } else {
                     320.
@@ -194,7 +197,7 @@ impl Desk {
     }
     fn header(&mut self, ui: &mut Ui, compact: bool) {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 66.), Sense::hover());
-        let active = self.mic != Mic::Off || self.continuous;
+        let active = self.mic != Mic::Off || (self.continuous && self.available());
         let t = ui.input(|i| i.time as f32);
         let level = if self.motion() {
             self.audio.control.level.load(Relaxed) as f32 / 100.
@@ -529,6 +532,10 @@ impl eframe::App for Desk {
             visuals.selection.bg_fill = MINT;
             visuals.extreme_bg_color = FOAM;
             visuals.widgets.inactive.bg_fill = FOAM;
+            visuals.widgets.inactive.weak_bg_fill = FOAM;
+            visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(12);
+            visuals.widgets.active.corner_radius = egui::CornerRadius::same(12);
+            visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(12);
             visuals.widgets.noninteractive.bg_stroke = Stroke::NONE;
             ctx.set_visuals(visuals);
             ctx.style_mut(|s| {

@@ -23,7 +23,7 @@ jobs:
             desktop/target
           key: native-${{ matrix.os }}-${{ hashFiles('desktop/Cargo.lock') }}
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libportaudio2 libflite1 xvfb xauth libgl1-mesa-dri libx11-dev libxkbcommon-dev
+        run: sudo apt-get update && sudo apt-get install -y libportaudio2 libflite1 xvfb xauth libgl1-mesa-dri libx11-dev libxkbcommon-dev libxkbcommon-x11-0 libxi6 libxrandr2 libxcursor1
       - run: cargo build --release --locked
       - run: cargo test --release --locked
       - run: bash package.sh

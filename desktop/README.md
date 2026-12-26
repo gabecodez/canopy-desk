@@ -1,6 +1,6 @@
 # Building Canopy Desk
 
-Use a current stable Rust toolchain with Cargo. The desktop client uses eframe with OpenGL, Enigo for input, PortAudio for sound, Vosk for US English speech recognition, and a native voice on each platform. Linux requires X11, libX11 development files, libxkbcommon, libportaudio2 and libflite1. Use the MSVC toolchain on Windows or Xcode Command Line Tools on macOS.
+Use a current stable Rust toolchain with Cargo. The desktop client uses eframe with OpenGL, Enigo for input, PortAudio for sound, Vosk for US English speech recognition, and a native voice on each platform. Linux requires X11, libX11 development files, libxkbcommon, libxkbcommon-x11-0, libportaudio2 and libflite1. Use the MSVC toolchain on Windows or Xcode Command Line Tools on macOS.
 
 Run these commands in the desktop folder.
 

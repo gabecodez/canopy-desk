@@ -210,6 +210,7 @@ mod tests {
         });
         assert_eq!(matches(&apps, "libre office").len(), 1);
         assert_eq!(matches(&apps, "libre office")[0].name, "LibreOffice");
+        assert_eq!(matches(&apps, "liberal office")[0].name, "LibreOffice");
         assert_eq!(matches(&apps, "the ink and paper")[0].name, "Ink and Paper");
         assert_eq!(matches(&apps, "libre").len(), 2);
         assert!(matches(&apps, "unknown program").is_empty());

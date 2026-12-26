@@ -355,6 +355,7 @@ impl Desk {
                 let app = list
                     .get(self.selected)
                     .ok_or_else(|| anyhow!("Pick an application"))?;
+                self.grid = None;
                 app.launch()?;
                 self.notice = format!("Opened {}", app.name);
             }
@@ -416,7 +417,7 @@ impl Desk {
         self.response.clear();
         let Some(step) = commands::route(text) else {
             self.notice = if self.continuous {
-                "Try again · still listening"
+                "Try again"
             } else {
                 "Try “show grid” or “open” followed by an app name"
             }
@@ -459,11 +460,11 @@ impl Desk {
                     choices = apps::matches(&self.catalog, value);
                 }
                 if choices.is_empty() {
-                    self.notice = format!("No app named {value}");
+                    self.notice = format!("App not found · {value}");
                 } else {
                     self.ask(
                         Approval::Launch(choices),
-                        format!("Open an installed app for “{value}”?"),
+                        format!("Open this app? I heard “{value}”."),
                     );
                 }
             }
@@ -710,7 +711,13 @@ impl Desk {
         if self.continuous && self.available() && Instant::now() >= self.listen_at {
             self.start(false);
         }
-        self.overlay.show(ctx, self.grid, self.ring.map(|r| r.0))?;
+        let visible_grid = if self.pending.is_none() {
+            self.grid
+        } else {
+            None
+        };
+        self.overlay
+            .show(ctx, visible_grid, self.ring.map(|r| r.0))?;
         Ok(())
     }
     fn job(&mut self, run: impl FnOnce() -> Result<Update> + Send + 'static) {

@@ -58,6 +58,31 @@ const POINTER: &[&str] = &[
     "cancel",
     "[unk]",
 ];
+// The restricted recognizer can force unrelated sounds into command words.
+// Never let its guesses end a hands-free session.
+fn can_recover(candidate: &str) -> bool {
+    !candidate.contains("[unk]")
+        && commands::route(candidate)
+            .is_some_and(|s| !matches!(s["action"].as_str(), Some("stop" | "cancel")))
+}
+
+fn speech_name(name: &str) -> String {
+    let mut words = String::new();
+    let mut lower = false;
+    for ch in name.chars() {
+        if ch.is_uppercase() && lower {
+            words.push(' ');
+        }
+        lower = ch.is_lowercase();
+        if ch.is_alphanumeric() {
+            words.extend(ch.to_lowercase());
+        } else {
+            words.push(' ');
+        }
+    }
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn level(block: &[i16]) -> u8 {
     (block.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0) / 110).min(100) as u8
 }
@@ -428,11 +453,30 @@ impl Backend {
                 ]
                 .map(String::from),
             );
-            grammar.extend(apps.iter().take(300).map(|n| n.to_lowercase()));
+            // Avoid logging unknown installed names or proposing partial names.
+            if let Ok(find) = unsafe {
+                self.vosk
+                    .get::<unsafe extern "C" fn(Handle, *const c_char) -> c_int>(
+                        b"vosk_model_find_word",
+                    )
+            } {
+                for app in apps.iter().take(300) {
+                    let name = speech_name(app);
+                    if !name.is_empty()
+                        && name.split_whitespace().all(|word| {
+                            CString::new(word)
+                                .is_ok_and(|w| unsafe { find(self.model.0, w.as_ptr()) >= 0 })
+                        })
+                    {
+                        grammar.push(format!("open {name}"));
+                        grammar.push(format!("launch {name}"));
+                    }
+                }
+            }
             let retry = self.recognizer(rate, Some(&grammar))?;
             if unsafe { accept(retry.0, history.as_ptr(), history.len() as i32) } >= 0 {
                 let (candidate, _) = transcript(finish, &retry)?;
-                if !candidate.contains("[unk]") && commands::route(&candidate).is_some() {
+                if can_recover(&candidate) {
                     return Ok(Event::Heard(candidate, true));
                 }
             }
@@ -568,7 +612,8 @@ pub fn synthesize(text: &str) -> Result<(u32, Vec<i16>)> {
             .SynthesizeTextToStreamAsync(&HSTRING::from(text))?
             .get()?;
         let n = stream.Size()? as u32;
-        let reader = DataReader::CreateDataReader(&stream)?;
+        let input = stream.GetInputStreamAt(0)?;
+        let reader = DataReader::CreateDataReader(&input)?;
         reader.LoadAsync(n)?.get()?;
         let mut bytes = vec![0; n as usize];
         reader.ReadBytes(&mut bytes)?;
@@ -587,6 +632,30 @@ pub fn synthesize(text: &str) -> Result<(u32, Vec<i16>)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retry_cannot_disarm_listening() {
+        for phrase in [
+            "stop",
+            "stop listening",
+            "cancel",
+            "[unk] click",
+            "never mind",
+        ] {
+            assert!(!super::can_recover(phrase));
+        }
+        assert!(super::can_recover("show grid"));
+        assert!(super::can_recover("open ink and paper"));
+    }
+
+    #[test]
+    fn installed_name_vocabulary() {
+        assert_eq!(
+            super::speech_name("LibreOffice Writer"),
+            "libre office writer"
+        );
+        assert_eq!(super::speech_name("PaperPlane-3D"), "paper plane 3d");
+    }
+
     #[test]
     fn metering() {
         assert_eq!(super::level(&[i16::MIN]), 100);
