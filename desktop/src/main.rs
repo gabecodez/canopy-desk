@@ -8,6 +8,7 @@ mod overlay;
 mod ui;
 
 use anyhow::{anyhow, bail, ensure, Result};
+use commands::EntryMode;
 use eframe::egui::{self, ViewportCommand as View};
 use enigo::{Enigo, Mouse};
 use input::{Glide, Keys};
@@ -105,6 +106,8 @@ struct Desk {
     previous: Option<Page>,
     prefs: Value,
     entry: String,
+    entry_mode: EntryMode,
+    focus_entry: bool,
     notice: String,
     response: String,
     reply_at: Instant,
@@ -202,6 +205,8 @@ impl Desk {
             previous: None,
             prefs,
             entry: String::new(),
+            entry_mode: EntryMode::Command,
+            focus_entry: false,
             notice: String::new(),
             response: String::new(),
             reply_at: Instant::now(),
@@ -242,14 +247,17 @@ impl Desk {
     fn button(&self) -> &str {
         self.prefs["talk_key"].as_str().unwrap_or("F8")
     }
-    fn stop(&mut self) {
-        self.stop.store(true, Relaxed);
-        self.stop = Arc::default();
-        self.serial += 1;
+    fn end_voice(&mut self) {
         self.audio.cancel();
         self.mic = Mic::Off;
         self.speaking = false;
         self.continuous = false;
+    }
+    fn stop(&mut self) {
+        self.stop.store(true, Relaxed);
+        self.stop = Arc::default();
+        self.serial += 1;
+        self.end_voice();
         self.queue.clear();
         self.approved_pointer = None;
         self.approved_api = None;
@@ -413,6 +421,32 @@ impl Desk {
         }
         Ok(())
     }
+    fn send_entry(&mut self) {
+        if self.entry.trim().is_empty() || self.busy || self.pending.is_some() || self.transparent {
+            return;
+        }
+        // Switching input sources must not reset a partially zoomed grid.
+        self.end_voice();
+        self.response.clear();
+        let Some(step) = self.entry_mode.parse(&self.entry) else {
+            self.notice = match self.entry_mode {
+                EntryMode::Command => {
+                    "Try “open Notes” or “show grid”. For other directions, choose Screen task."
+                }
+                _ => "Use one line of up to 2,000 characters.",
+            }
+            .into();
+            return;
+        };
+        let text = std::mem::take(&mut self.entry);
+        if let Err(error) = self.dispatch(text.trim(), step, false, false) {
+            self.notice = error.to_string();
+            self.entry = text;
+        } else if self.page == Page::Settings {
+            // Keep the request while the user sets up a model.
+            self.entry = text;
+        }
+    }
     fn submit(&mut self, text: &str, uncertain: bool, spoken: bool) -> Result<()> {
         self.response.clear();
         let Some(step) = commands::route(text) else {
@@ -424,6 +458,9 @@ impl Desk {
             .into();
             return Ok(());
         };
+        self.dispatch(text, step, uncertain, spoken)
+    }
+    fn dispatch(&mut self, text: &str, step: Value, uncertain: bool, spoken: bool) -> Result<()> {
         let action = step["action"].as_str().unwrap_or("");
         if spoken
             && self.prefs["pointer"] == true
@@ -464,7 +501,7 @@ impl Desk {
                 } else {
                     self.ask(
                         Approval::Launch(choices),
-                        format!("Open this app? I heard “{value}”."),
+                        format!("Open an app matching “{value}”?"),
                     );
                 }
             }
@@ -560,7 +597,21 @@ impl Desk {
                 }
                 self.ask(Approval::Direct(step, pos), detail);
             }
-            _ => self.enqueue(step, if spoken { 0 } else { 1800 })?,
+            _ => {
+                let switch_app = !spoken
+                    && matches!(
+                        action,
+                        "key"
+                            | "type"
+                            | "click"
+                            | "double click"
+                            | "right click"
+                            | "scroll up"
+                            | "scroll down"
+                            | "mark"
+                    );
+                self.enqueue(step, if switch_app { 1800 } else { 0 })?;
+            }
         }
         Ok(())
     }
@@ -918,23 +969,39 @@ impl Desk {
             self.smoke_stage = 1;
         }
         if self.smoke_stage == 1 && elapsed > 1650 {
+            assert!(self.grid.is_some());
+            self.entry = "zoom 5".into();
+            self.send_entry();
+            assert!(self.grid.is_some() && self.entry.is_empty());
+            self.smoke_stage = 2;
+        }
+        if self.smoke_stage == 2 && elapsed > 1750 {
+            assert_eq!(self.grid.unwrap().center(), self.screen.cell(5).center());
+            assert_eq!(self.grid.unwrap().2, self.screen.cell(5).2);
+            self.entry = "unrecognized draft".into();
+            self.send_entry();
+            assert!(!self.entry.is_empty());
+            self.entry = "find a blue umbrella on amazon".into();
+            self.send_entry();
+            assert!(matches!(self.pending, Some(Approval::Search(_))));
+            self.dismiss();
             self.grid = None;
             self.glide(self.screen.cell(5).cell(2).center(), None)
                 .unwrap();
-            self.smoke_stage = 2;
-        }
-        if self.smoke_stage == 2 && elapsed > 2600 {
-            self.page = Page::Desk;
             self.smoke_stage = 3;
         }
-        if self.smoke_stage == 3 && elapsed > 3350 {
-            self.page = Page::Settings;
+        if self.smoke_stage == 3 && elapsed > 2600 {
+            self.page = Page::Desk;
             self.smoke_stage = 4;
         }
-        if self.smoke_stage == 4 && elapsed > 4150 {
+        if self.smoke_stage == 4 && elapsed > 3350 {
+            self.page = Page::Settings;
+            self.smoke_stage = 5;
+        }
+        if self.smoke_stage == 5 && elapsed > 4150 {
             self.submit("select all then copy", false, false).unwrap();
             assert!(self.pending.is_some());
-            self.smoke_stage = 5;
+            self.smoke_stage = 6;
         }
         if elapsed > 4850 {
             ctx.send_viewport_cmd(View::Close);

@@ -54,7 +54,14 @@ mod native {
         }
         v
     }
-    pub fn clip(id: u32, w: i32, h: i32, r: i32, focusable: bool) -> Result<()> {
+    pub fn clip(
+        id: u32,
+        w: i32,
+        h: i32,
+        r: i32,
+        focusable: bool,
+        request_focus: bool,
+    ) -> Result<()> {
         let (c, _) = x11rb::connect(None)?;
         shape::rectangles(
             &c,
@@ -74,6 +81,13 @@ mod native {
         }
         .set(&c, id)?
         .check()?;
+        // The floating panel is deliberately non-activating. The user
+        // explicitly pressed its keyboard button, so focus the text panel
+        // even on X11 desktops without a window manager.
+        if focusable && request_focus {
+            c.set_input_focus(InputFocus::PARENT, id, x11rb::CURRENT_TIME)?
+                .check()?;
+        }
         Ok(())
     }
     pub struct Overlay {

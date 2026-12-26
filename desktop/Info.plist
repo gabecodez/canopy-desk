@@ -5,8 +5,8 @@
   <key>CFBundleName</key><string>Canopy Desk</string>
   <key>CFBundleIconFile</key><string>canopy.icns</string>
   <key>CFBundleIdentifier</key><string>com.gabecodez.canopy</string>
-  <key>CFBundleShortVersionString</key><string>0.6.0</string>
-  <key>CFBundleVersion</key><string>6</string>
+  <key>CFBundleShortVersionString</key><string>0.6.1</string>
+  <key>CFBundleVersion</key><string>7</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>Canopy listens for voice commands on your device when you start listening.</string>

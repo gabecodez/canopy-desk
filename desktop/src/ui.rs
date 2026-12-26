@@ -3,7 +3,7 @@ use egui::{pos2, vec2, Align2, Color32 as Color, FontId, Rect, RichText, Sense, 
 #[cfg(target_os = "linux")]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-pub const COMPACT: Vec2 = vec2(302., 82.);
+pub const COMPACT: Vec2 = vec2(342., 82.);
 const INK: Color = Color::from_rgb(13, 54, 49);
 const DIM: Color = Color::from_rgb(66, 101, 98);
 const FOAM: Color = Color::from_rgb(225, 241, 235);
@@ -124,7 +124,7 @@ impl Desk {
         let current = ctx.input(|i| i.viewport().outer_rect);
         let size = match self.page {
             Page::Bubble => COMPACT,
-            Page::Desk => vec2(414., 380.),
+            Page::Desk => vec2(414., 422.),
             Page::Settings => vec2(414., 600.),
             Page::Review => vec2(
                 414.,
@@ -180,6 +180,7 @@ impl Desk {
                     (size.y * scale).round() as _,
                     ((if compact { 40. } else { 28. }) * scale) as _,
                     !transparent && matches!(self.page, Page::Desk | Page::Settings),
+                    self.focus_entry && self.page == Page::Desk,
                 );
             }
             let _ = frame;
@@ -233,7 +234,10 @@ impl Desk {
         let p = ui.painter();
         let x = r.left() + 12.;
         let y = r.center().y;
-        let drag = Rect::from_min_max(r.min, pos2(face.left() - 43., r.bottom()));
+        let drag = Rect::from_min_max(
+            r.min,
+            pos2(face.left() - if compact { 83. } else { 43. }, r.bottom()),
+        );
         let handle = ui
             .interact(drag, ui.id().with("handle"), Sense::drag())
             .on_hover_cursor(egui::CursorIcon::Grab);
@@ -284,7 +288,7 @@ impl Desk {
         } else if compact {
             "Click to listen"
         } else {
-            "Local voice control"
+            "Voice and text commands"
         };
         p.text(
             pos2(x + 33., y + 11.),
@@ -294,6 +298,38 @@ impl Desk {
             DIM,
         );
         let expand = Rect::from_center_size(face.left_center() - vec2(21., 0.), Vec2::splat(34.));
+        if compact {
+            let center = expand.center() - vec2(40., 0.);
+            let keyboard = ui
+                .interact(
+                    Rect::from_center_size(center, Vec2::splat(36.)),
+                    ui.id().with("type"),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Type a command, question or screen task");
+            p.circle_filled(center, 17., if keyboard.hovered() { MINT } else { FOAM });
+            p.rect_stroke(
+                Rect::from_center_size(center, vec2(21., 15.)),
+                4,
+                (1.5, INK),
+                egui::StrokeKind::Inside,
+            );
+            for row in [-3., 0.] {
+                for col in -2..=2 {
+                    p.circle_filled(center + vec2(col as f32 * 3.3, row), 0.9, INK);
+                }
+            }
+            p.line_segment(
+                [center + vec2(-4., 3.5), center + vec2(4., 3.5)],
+                (1.5, INK),
+            );
+            if keyboard.clicked() {
+                self.end_voice();
+                self.page = Page::Desk;
+                self.focus_entry = true;
+            }
+        }
         let arrow = ui.interact(expand, ui.id().with("open"), Sense::click());
         p.circle_filled(
             expand.center(),
@@ -339,27 +375,65 @@ impl Desk {
         }
     }
     fn desk_ui(&mut self, ui: &mut Ui) {
-        ui.add_space(12.);
-        let focus = ui.add_sized(
-            [ui.available_width(), 42.],
-            egui::TextEdit::singleline(&mut self.entry)
-                .margin(vec2(12., 11.))
-                .hint_text("Type a command or ask a question"),
-        );
-        if focus.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.busy {
-            self.stop();
-            let text = std::mem::take(&mut self.entry);
-            if let Err(e) = self.submit(&text, false, false) {
-                self.notice = e.to_string();
+        ui.add_space(6.);
+        ui.horizontal(|ui| {
+            for (mode, label) in [
+                (EntryMode::Command, "Command"),
+                (EntryMode::Ask, "Ask"),
+                (EntryMode::Screen, "Screen task"),
+            ] {
+                if ui
+                    .selectable_value(&mut self.entry_mode, mode, RichText::new(label).size(14.))
+                    .clicked()
+                {
+                    self.focus_entry = true;
+                }
             }
-        }
-        ui.add_space(4.);
-        ui.label(
-            RichText::new("Enter gives you a moment to switch apps.")
-                .size(12.)
-                .color(DIM),
-        );
-        ui.add_space(12.);
+        });
+        let (hint, help) = match self.entry_mode {
+            EntryMode::Command => (
+                "Open LibreOffice",
+                "Press Enter to send. Switch apps for typing or shortcuts.",
+            ),
+            EntryMode::Ask => (
+                "Why does rain smell good?",
+                "F9 sends only your question to the selected model.",
+            ),
+            EntryMode::Screen => (
+                "Find the search box",
+                "Review screen sharing and approve each step with F9.",
+            ),
+        };
+        ui.horizontal(|ui| {
+            let field = ui.add_sized(
+                [ui.available_width() - 78., 42.],
+                egui::TextEdit::singleline(&mut self.entry)
+                    .margin(vec2(12., 11.))
+                    .font(egui::FontId::proportional(15.))
+                    .hint_text(hint),
+            );
+            if std::mem::take(&mut self.focus_entry) {
+                ui.ctx().send_viewport_cmd(View::Focus);
+                field.request_focus();
+            }
+            if field.clicked() || field.changed() {
+                self.end_voice();
+            }
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let send = ui
+                .add_enabled_ui(!self.busy && !self.entry.trim().is_empty(), |ui| {
+                    pill(ui, "Send", true)
+                })
+                .inner;
+            if enter || send.clicked() {
+                self.send_entry();
+                if self.page == Page::Desk {
+                    field.request_focus();
+                }
+            }
+        });
+        ui.label(RichText::new(help).size(12.).color(DIM));
+        ui.add_space(10.);
         let message = if !self.response.is_empty() {
             let count = (self.reply_at.elapsed().as_secs_f32() * 120.) as usize + 1;
             if self.motion() && count < self.response.chars().count() {
@@ -371,7 +445,7 @@ impl Desk {
         } else if !self.notice.is_empty() {
             self.notice.clone()
         } else {
-            "Try “open” followed by an app’s name, or say “show grid” to point at a spot.".into()
+            "Type “open” followed by an app name, or try “show grid” to point at a spot.".into()
         };
         egui::Frame::new()
             .corner_radius(18)

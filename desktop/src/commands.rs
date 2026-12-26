@@ -185,6 +185,24 @@ fn search(s: &str) -> Option<Value> {
     None
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryMode {
+    Command,
+    Ask,
+    Screen,
+}
+
+impl EntryMode {
+    pub fn parse(self, input: &str) -> Option<Value> {
+        let text = input.trim();
+        match self {
+            Self::Command => route(text),
+            Self::Ask => route(&format!("ask {text}")),
+            Self::Screen => route(&format!("assist {text}")),
+        }
+    }
+}
+
 pub fn route(input: &str) -> Option<Value> {
     let input = input.trim();
     if input.len() > 10000 || input.chars().any(char::is_control) {
@@ -285,6 +303,27 @@ pub fn route(input: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn typed_requests_keep_the_selected_intent() {
+        for phrase in [
+            "open LibreOffice",
+            "zoom 5",
+            "select all then copy",
+            "type Hi, Ana!",
+        ] {
+            let typed = EntryMode::Command.parse(phrase).unwrap();
+            assert_eq!(Some(typed), route(phrase));
+        }
+        for (mode, action) in [(EntryMode::Ask, "ask"), (EntryMode::Screen, "assist")] {
+            assert_eq!(
+                mode.parse("  open Notes  ").unwrap(),
+                json!({"action":action,"value":"open Notes"})
+            );
+            assert!(mode.parse(" ").is_none());
+            assert!(mode.parse(&"a".repeat(2001)).is_none());
+            assert!(mode.parse("first\nsecond").is_none());
+        }
+    }
     #[test]
     fn intent_boundaries() {
         assert_eq!(

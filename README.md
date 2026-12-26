@@ -2,7 +2,7 @@
 
 [Website and command guide](https://gabecodez.github.io/canopy-desk/) · [Release files](https://github.com/gabecodez/canopy-desk/releases/latest)
 
-A floating voice control for your desktop, written in Rust. Every desktop package includes offline US English speech recognition. Desktop shortcuts, the companion and pointer controls run locally. Optional local questions and vision need a one-time model download. Online searches require internet.
+A floating voice and text control for your desktop, written in Rust. Every desktop package includes offline US English speech recognition. Desktop shortcuts, the companion and pointer controls run locally. Optional local questions and vision need a one-time model download. Online searches require internet.
 
 | Platform | Download | Start |
 | --- | --- | --- |
@@ -15,6 +15,10 @@ Preview builds. Windows is unsigned. macOS is ad-hoc signed and unnotarized. Sys
 ## First minute
 
 Click the character in the floating panel to **keep listening**. An unknown command or a pause leaves the session on. Listening pauses during approval and while Canopy speaks or acts. Click again, say **stop** between commands or press **F10** to stop. There is no wake word. Nearby speech can trigger actions. A microphone failure ends the session.
+
+**Prefer to type?** Click the keyboard beside the character. Choose **Command** and type a request such as “open LibreOffice” or “find a blue umbrella on Amazon”. Press Enter or click **Send**. Typing stops listening. An unrecognized command stays in the field so you can edit it. For shortcuts or dictation, switch to the target app within 1.8 seconds. You can type “show grid”, then “zoom 5”, then “move 2” as separate commands.
+
+Choose **Ask** for a question or **Screen task** for a direction such as “find the search box”. Both use your selected model and require approval. Screen tasks also require approval for every proposed action.
 
 Drag the text area to move the panel. Use **…** to expand and **×** to return to the floating view. To speak one command at a time, hold F8.
 
@@ -38,7 +42,6 @@ Open **Settings → Talk button** to choose a function key, right modifier or su
 - **Search YouTube for cooking lessons**, **find libraries on maps** and **search Wikipedia for oak trees** open the selected site after approval. **Search for** uses Google.
 - **Find an umbrella on Amazon that is blue** previews a search for “blue umbrella”. F9 opens Amazon.com in your browser. It does not purchase anything. This search needs no model.
 - **Ask why does it rain** sends only the question to the selected model after F9 approval. The reply is text only and cannot run commands. Use the **ask** prefix for arbitrary questions.
-- Type a request in the panel and press Enter to run it after a short delay. Switch focus to the target window for direct desktop actions.
 
 ## Visual assistance
 
