@@ -1,12 +1,11 @@
 //! Local, deterministic command routing. This language is never interpreted as
-//! shell input. Model output has a separate, narrower validator in core.py.
+//! shell input. Model output has a separate, narrower validator in model.rs.
 use serde_json::{json, Value};
-use std::ffi::{c_char, CStr, CString};
 
 const NUMBERS: [&str; 9] = [
     "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
 ];
-const KEYS: &[&str] = &[
+pub const KEYS: &[&str] = &[
     "copy",
     "cut",
     "paste",
@@ -186,7 +185,7 @@ fn search(s: &str) -> Option<Value> {
     None
 }
 
-fn route(input: &str) -> Option<Value> {
+pub fn route(input: &str) -> Option<Value> {
     let input = input.trim();
     if input.len() > 10000 || input.chars().any(char::is_control) {
         return None;
@@ -220,18 +219,6 @@ fn route(input: &str) -> Option<Value> {
     if let Some(step) = single(s).or_else(|| search(s)) {
         return Some(step);
     }
-    let app = strip(
-        s,
-        &["open the ", "launch the ", "open ", "launch ", "start "],
-    );
-    if app != s
-        && matches!(
-            app,
-            "calculator" | "text editor" | "file manager" | "downloads folder" | "browser"
-        )
-    {
-        return with_value("launch", app, 32);
-    }
     // Bounded shortcut chains. Never infer text, Enter, clicks, app launches
     // or screen sharing as part of a chain. The UI reviews the entire plan.
     if s.contains(" then ") {
@@ -264,6 +251,14 @@ fn route(input: &str) -> Option<Value> {
         }
         return Some(json!({"action":"sequence","steps":steps}));
     }
+    let app = strip(s, &["open up ", "open ", "launch ", "start ", "run "]);
+    if app != s
+        && app
+            .chars()
+            .all(|c| c.is_alphanumeric() || " .-+'()&".contains(c))
+    {
+        return with_value("launch", app, 120);
+    }
     if [
         "what ",
         "why ",
@@ -285,31 +280,6 @@ fn route(input: &str) -> Option<Value> {
         return with_value("ask", input, 2000);
     }
     None
-}
-
-/// # Safety
-/// Input must be a live NUL-terminated UTF-8 string. The caller releases
-/// a non-null result exactly once via command_free.
-#[no_mangle]
-pub unsafe extern "C" fn command_parse(input: *const c_char) -> *mut c_char {
-    if input.is_null() {
-        return std::ptr::null_mut();
-    }
-    CStr::from_ptr(input)
-        .to_str()
-        .ok()
-        .and_then(route)
-        .and_then(|value| CString::new(value.to_string()).ok())
-        .map_or(std::ptr::null_mut(), CString::into_raw)
-}
-
-/// # Safety
-/// Pass only a pointer returned by command_parse, once.
-#[no_mangle]
-pub unsafe extern "C" fn command_free(ptr: *mut c_char) {
-    if !ptr.is_null() {
-        drop(CString::from_raw(ptr));
-    }
 }
 
 #[cfg(test)]
@@ -337,8 +307,16 @@ mod tests {
             route("search youtube for slow jazz").unwrap()["site"],
             "youtube"
         );
+        assert_eq!(
+            route("Please open LibreOffice").unwrap()["value"],
+            "libreoffice"
+        );
+        assert_eq!(
+            route("Launch Something Unlisted").unwrap()["action"],
+            "launch"
+        );
         for rejected in [
-            "open cmd",
+            "open ../cmd",
             "launch calculator; echo bad",
             "copy then click",
             "paste then enter",

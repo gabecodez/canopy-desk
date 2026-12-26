@@ -11,44 +11,25 @@ jobs:
     runs-on: ${{ matrix.os }}
     defaults:
       run:
-        working-directory: portable
+        working-directory: desktop
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test --locked --manifest-path voice/Cargo.toml
-      - run: cargo build --release --locked --manifest-path voice/Cargo.toml
-      - uses: actions/setup-python@v5
+      - uses: actions/cache@v4
         with:
-          python-version: '3.11'
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/target
+          key: native-${{ matrix.os }}-${{ hashFiles('desktop/Cargo.lock') }}
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libportaudio2 libflite1 xvfb xauth
-      - run: python -m pip install -r requirements.txt pyinstaller==6.21.0
-      - run: |
-          python -m unittest
-          if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a python bundle.py; else python bundle.py; fi
-      - if: runner.os == 'Linux'
-        run: |
-          xvfb-run -a dist/Canopy/Canopy --verify
-          xvfb-run -a dist/Canopy/Canopy --smoke
-          tar -C dist -czf Canopy-Linux-x64.tar.gz Canopy
-      - if: runner.os == 'Windows'
-        run: |
-          cp dist/Canopy.exe .
-          ./Canopy.exe --verify
-          test -f verified.txt
-      - if: runner.os == 'macOS'
-        run: |
-          dist/Canopy.app/Contents/MacOS/Canopy --verify
-          test -f verified.txt
-          codesign --verify --deep dist/Canopy.app
-          ditto -c -k --keepParent dist/Canopy.app Canopy-Mac-ARM64.zip
+        run: sudo apt-get update && sudo apt-get install -y libportaudio2 libflite1 xvfb xauth libgl1-mesa-dri libx11-dev libxkbcommon-dev
+      - run: cargo build --release --locked
+      - run: cargo test --release --locked
+      - run: bash package.sh
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.os }}
           if-no-files-found: error
           compression-level: 0
-          path: |
-            portable/Canopy.exe
-            portable/Canopy-Linux-x64.tar.gz
-            portable/Canopy-Mac-ARM64.zip
-
+          path: desktop/dist/Canopy-*

@@ -1,0 +1,595 @@
+//! The audio worker owns all native resources. The UI sends only control
+//! messages and reads atomic levels. Never keep transcripts or PCM on disk.
+use crate::commands;
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use libloading::Library;
+use serde_json::Value;
+use std::{
+    ffi::{c_char, c_int, c_ulong, c_void, CStr, CString},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicU8, Ordering::Relaxed},
+        mpsc::{self, Receiver, Sender},
+        Arc,
+    },
+    thread,
+};
+
+type Handle = *mut c_void;
+type Read = unsafe extern "C" fn(Handle, *mut i16, c_ulong) -> c_int;
+type Write = unsafe extern "C" fn(Handle, *const i16, c_ulong) -> c_int;
+type Accept = unsafe extern "C" fn(Handle, *const i16, c_int) -> c_int;
+type ResultFn = unsafe extern "C" fn(Handle) -> *const c_char;
+type Release = unsafe extern "C" fn(Handle);
+struct Owned(Handle, Release);
+impl Drop for Owned {
+    fn drop(&mut self) {
+        unsafe { (self.1)(self.0) }
+    }
+}
+
+pub fn resources() -> PathBuf {
+    let dir = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_owned();
+    #[cfg(target_os = "macos")]
+    if dir.ends_with("MacOS") {
+        return dir.parent().unwrap().join("Resources");
+    }
+    dir
+}
+const POINTER: &[&str] = &[
+    "show grid",
+    "hide grid",
+    "move",
+    "zoom",
+    "mark",
+    "return",
+    "clear marks",
+    "one two three four five six seven eight nine",
+    "click",
+    "double click",
+    "right click",
+    "scroll up",
+    "scroll down",
+    "stop",
+    "cancel",
+    "[unk]",
+];
+fn level(block: &[i16]) -> u8 {
+    (block.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0) / 110).min(100) as u8
+}
+
+#[derive(Default)]
+pub struct Control {
+    pub stop: AtomicBool,
+    pub level: AtomicU8,
+}
+impl Control {
+    pub fn cancel(&self) {
+        self.stop.store(true, Relaxed);
+    }
+}
+pub enum Job {
+    Listen {
+        hold: bool,
+        pointer: bool,
+        apps: Vec<String>,
+    },
+    Say(String),
+}
+pub enum Event {
+    Started,
+    Heard(String, bool),
+    Spoke,
+    Error(String),
+}
+pub struct Audio {
+    tx: Sender<(u64, Arc<Control>, Job)>,
+    pub rx: Receiver<(u64, Event)>,
+    pub control: Arc<Control>,
+    pub id: u64,
+}
+impl Audio {
+    pub fn new() -> Self {
+        let (tx, requests) = mpsc::channel::<(u64, Arc<Control>, Job)>();
+        let (events, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let backend = Backend::load(&resources());
+            for (id, control, job) in requests {
+                if control.stop.load(Relaxed) {
+                    if matches!(job, Job::Listen { .. }) {
+                        let _ = events.send((id, Event::Heard(String::new(), false)));
+                    }
+                    continue;
+                }
+                let result = match &backend {
+                    Err(e) => Err(anyhow!("{e:#}")),
+                    Ok(b) => match job {
+                        Job::Listen {
+                            hold,
+                            pointer,
+                            apps,
+                        } => b.listen(&control, hold, pointer, &apps, || {
+                            let _ = events.send((id, Event::Started));
+                        }),
+                        Job::Say(text) => b.speak(&control, &text).map(|_| Event::Spoke),
+                    },
+                };
+                let _ = events.send((
+                    id,
+                    result.unwrap_or_else(|e| Event::Error(format!("{e:#}"))),
+                ));
+            }
+        });
+        Self {
+            tx,
+            rx,
+            control: Arc::default(),
+            id: 0,
+        }
+    }
+    pub fn cancel(&mut self) {
+        self.id += 1;
+        self.control.cancel();
+    }
+    pub fn submit(&mut self, job: Job) {
+        self.cancel();
+        self.control = Arc::default();
+        let _ = self.tx.send((self.id, self.control.clone(), job));
+    }
+}
+impl Drop for Audio {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+// PortAudio's default input/output device information, from portaudio.h.
+#[repr(C)]
+struct DeviceInfo {
+    version: i32,
+    name: *const c_char,
+    api: i32,
+    inputs: i32,
+    outputs: i32,
+    latencies: [f64; 4],
+    rate: f64,
+}
+struct Stream {
+    handle: Handle,
+    close: unsafe extern "C" fn(Handle) -> i32,
+    rate: u32,
+}
+impl Drop for Stream {
+    fn drop(&mut self) {
+        unsafe {
+            (self.close)(self.handle);
+        }
+    }
+}
+pub struct Backend {
+    model: Owned,
+    vosk: Library,
+    pa: Library,
+    terminate: unsafe extern "C" fn() -> i32,
+}
+impl Drop for Backend {
+    fn drop(&mut self) {
+        unsafe {
+            (self.terminate)();
+        }
+    }
+}
+impl Backend {
+    pub fn load(root: &Path) -> Result<Self> {
+        let (v, p) = if cfg!(windows) {
+            ("libvosk.dll", "libportaudio64bit.dll")
+        } else if cfg!(target_os = "macos") {
+            ("libvosk.dyld", "libportaudio.dylib")
+        } else {
+            ("libvosk.so", "libportaudio.so.2")
+        };
+        unsafe {
+            let vosk = Library::new(root.join(v)).context("Missing speech library")?;
+            vosk.get::<unsafe extern "C" fn(c_int)>(b"vosk_set_log_level")?(-1);
+            let path = CString::new(root.join("speech").to_string_lossy().as_bytes())?;
+            let free = *vosk.get(b"vosk_model_free")?;
+            let model = vosk
+                .get::<unsafe extern "C" fn(*const c_char) -> Handle>(b"vosk_model_new")?(
+                path.as_ptr(),
+            );
+            ensure!(!model.is_null(), "Unable to load the speech model");
+            let model = Owned(model, free);
+            let pa = Library::new(root.join(p)).context("Missing PortAudio")?;
+            let terminate = *pa.get(b"Pa_Terminate")?;
+            ensure!(
+                pa.get::<unsafe extern "C" fn() -> i32>(b"Pa_Initialize")?() == 0,
+                "No audio service"
+            );
+            Ok(Self {
+                model,
+                vosk,
+                pa,
+                terminate,
+            })
+        }
+    }
+    fn stream(&self, input: bool) -> Result<Stream> {
+        unsafe {
+            let device = if input {
+                "Pa_GetDefaultInputDevice"
+            } else {
+                "Pa_GetDefaultOutputDevice"
+            };
+            let index = self
+                .pa
+                .get::<unsafe extern "C" fn() -> i32>(device.as_bytes())?();
+            let direction = if input { "microphone" } else { "speaker" };
+            ensure!(
+                index >= 0,
+                "Check your default {direction} and permissions."
+            );
+            let info = self
+                .pa
+                .get::<unsafe extern "C" fn(i32) -> *const DeviceInfo>(b"Pa_GetDeviceInfo")?(
+                index
+            );
+            ensure!(!info.is_null(), "Audio device unavailable");
+            let rate = (*info).rate as u32;
+            ensure!((8000..=384000).contains(&rate), "Unsupported sample rate");
+            let mut ptr = std::ptr::null_mut();
+            let close = *self.pa.get(b"Pa_CloseStream")?;
+            let open = self.pa.get::<unsafe extern "C" fn(
+                *mut Handle,
+                i32,
+                i32,
+                c_ulong,
+                f64,
+                c_ulong,
+                Handle,
+                Handle,
+            ) -> i32>(b"Pa_OpenDefaultStream")?;
+            ensure!(
+                open(
+                    &mut ptr,
+                    input as i32,
+                    (!input) as i32,
+                    8,
+                    rate as f64,
+                    (rate / 50) as _,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut()
+                ) == 0,
+                "Can't open {direction}"
+            );
+            let stream = Stream {
+                handle: ptr,
+                close,
+                rate,
+            };
+            ensure!(
+                self.pa
+                    .get::<unsafe extern "C" fn(Handle) -> i32>(b"Pa_StartStream")?(
+                    ptr
+                ) == 0,
+                "Can't start {direction}"
+            );
+            Ok(stream)
+        }
+    }
+    fn recognizer(&self, rate: u32, grammar: Option<&[String]>) -> Result<Owned> {
+        unsafe {
+            let free = *self.vosk.get(b"vosk_recognizer_free")?;
+            let ptr = if let Some(words) = grammar {
+                let g = CString::new(serde_json::to_string(words)?)?;
+                self.vosk
+                    .get::<unsafe extern "C" fn(Handle, f32, *const c_char) -> Handle>(
+                        b"vosk_recognizer_new_grm",
+                    )?(self.model.0, rate as f32, g.as_ptr())
+            } else {
+                self.vosk
+                    .get::<unsafe extern "C" fn(Handle, f32) -> Handle>(b"vosk_recognizer_new")?(
+                    self.model.0,
+                    rate as f32,
+                )
+            };
+            ensure!(!ptr.is_null(), "Couldn't start speech recognition");
+            let r = Owned(ptr, free);
+            self.vosk
+                .get::<unsafe extern "C" fn(Handle, i32)>(b"vosk_recognizer_set_words")?(
+                ptr, 1
+            );
+            Ok(r)
+        }
+    }
+    fn listen(
+        &self,
+        control: &Control,
+        hold: bool,
+        pointer: bool,
+        apps: &[String],
+        started: impl FnOnce(),
+    ) -> Result<Event> {
+        let stream = self.stream(true)?;
+        let rate = stream.rate;
+        let words: Vec<String> = POINTER.iter().map(|s| s.to_string()).collect();
+        let rec = self.recognizer(rate, pointer.then_some(words.as_slice()))?;
+        let (read, accept, result, finish): (Read, Accept, ResultFn, ResultFn) = unsafe {
+            (
+                *self.pa.get(b"Pa_ReadStream")?,
+                *self.vosk.get(b"vosk_recognizer_accept_waveform_s")?,
+                *self.vosk.get(b"vosk_recognizer_result")?,
+                *self.vosk.get(b"vosk_recognizer_final_result")?,
+            )
+        };
+        let frames = (rate / 50) as usize;
+        let stream_ptr = stream.handle as usize;
+        let (tx, rx) = mpsc::sync_channel(100);
+        let mut parts = vec![];
+        let mut uncertain = false;
+        let mut history = Vec::new();
+        let limit = rate as usize * 6;
+        started();
+        // Never wait for the decoder in the microphone thread. If the queue
+        // overflows discard the incomplete command rather than guessing.
+        thread::scope(|scope| -> Result<()> {
+            let reader = scope.spawn(move || -> Result<()> {
+                for _ in 0..(if hold { 1500 } else { 600 }) {
+                    if control.stop.load(Relaxed) {
+                        return Ok(());
+                    }
+                    let mut block = vec![0i16; frames];
+                    ensure!(
+                        unsafe { read(stream_ptr as Handle, block.as_mut_ptr(), frames as _) } == 0,
+                        "Microphone dropped audio"
+                    );
+                    control.level.store(level(&block), Relaxed);
+                    match tx.try_send(block) {
+                        Ok(()) => (),
+                        Err(mpsc::TrySendError::Disconnected(_)) => return Ok(()),
+                        Err(_) => bail!("Audio queue full, try again"),
+                    }
+                }
+                ensure!(!hold, "Hold limit reached. Try a shorter command.");
+                Ok(())
+            });
+            for block in rx {
+                if history.len() <= limit {
+                    history.extend_from_slice(&block);
+                }
+                let status = unsafe { accept(rec.0, block.as_ptr(), frames as i32) };
+                if status < 0 {
+                    control.cancel();
+                    bail!("Speech decoding failed");
+                }
+                if status == 1 {
+                    let (text, low) = transcript(result, &rec)?;
+                    if !text.is_empty() {
+                        parts.push(text);
+                        uncertain |= low;
+                        if !hold {
+                            control.cancel();
+                            break;
+                        }
+                    }
+                }
+            }
+            reader
+                .join()
+                .map_err(|_| anyhow!("Microphone disconnected"))??;
+            Ok(())
+        })?;
+        drop(stream);
+        if hold || parts.is_empty() {
+            let (text, low) = transcript(finish, &rec)?;
+            if !text.is_empty() {
+                parts.push(text);
+                uncertain |= low;
+            }
+        }
+        let text = parts.join(" ");
+        if !pointer
+            && !text.is_empty()
+            && history.len() <= limit
+            && commands::route(&text).is_none()
+        {
+            let mut grammar = words;
+            grammar.extend(
+                [
+                    "select all",
+                    "copy",
+                    "cut",
+                    "paste",
+                    "undo",
+                    "save",
+                    "open a new tab",
+                    "new window",
+                    "address bar",
+                    "refresh",
+                    "bold",
+                    "italic",
+                    "underline",
+                    "please",
+                    "then",
+                    "and then",
+                    "press enter",
+                    "tab",
+                    "escape",
+                    "backspace",
+                    "what time is it",
+                    "what can you do",
+                    "what day is it",
+                    "open",
+                    "launch",
+                    "start",
+                ]
+                .map(String::from),
+            );
+            grammar.extend(apps.iter().take(300).map(|n| n.to_lowercase()));
+            let retry = self.recognizer(rate, Some(&grammar))?;
+            if unsafe { accept(retry.0, history.as_ptr(), history.len() as i32) } >= 0 {
+                let (candidate, _) = transcript(finish, &retry)?;
+                if !candidate.contains("[unk]") && commands::route(&candidate).is_some() {
+                    return Ok(Event::Heard(candidate, true));
+                }
+            }
+        }
+        Ok(Event::Heard(text, uncertain))
+    }
+    fn speak(&self, control: &Control, text: &str) -> Result<()> {
+        let (source, samples) = synthesize(text)?;
+        if control.stop.load(Relaxed) {
+            return Ok(());
+        }
+        let stream = self.stream(false)?;
+        let write: Write = unsafe { *self.pa.get(b"Pa_WriteStream")? };
+        let ratio = source as f64 / stream.rate as f64;
+        let count = (samples.len() as f64 / ratio) as usize;
+        let mut block = vec![0i16; (stream.rate / 50) as usize];
+        for start in (0..count).step_by(block.len()) {
+            if control.stop.load(Relaxed) {
+                return Ok(());
+            }
+            let size = block.len().min(count - start);
+            for (i, value) in block[..size].iter_mut().enumerate() {
+                let p = (start + i) as f64 * ratio;
+                let j = p as usize;
+                let a = samples[j] as f64;
+                let b = samples[(j + 1).min(samples.len() - 1)] as f64;
+                *value = (a + (b - a) * p.fract()) as i16;
+            }
+            control.level.store(level(&block[..size]), Relaxed);
+            ensure!(
+                matches!(
+                    unsafe { write(stream.handle, block.as_ptr(), size as _) },
+                    0 | -9980
+                ),
+                "Speaker playback failed"
+            );
+        }
+        unsafe {
+            self.pa
+                .get::<unsafe extern "C" fn(Handle) -> i32>(b"Pa_StopStream")?(
+                stream.handle
+            );
+        }
+        Ok(())
+    }
+}
+
+fn transcript(get: ResultFn, r: &Owned) -> Result<(String, bool)> {
+    let ptr = unsafe { get(r.0) };
+    ensure!(!ptr.is_null(), "No speech result");
+    let data: Value = serde_json::from_slice(unsafe { CStr::from_ptr(ptr) }.to_bytes())?;
+    let low = data["result"].as_array().is_some_and(|words| {
+        words
+            .iter()
+            .any(|w| w["conf"].as_f64().unwrap_or(1.) < 0.62)
+    });
+    Ok((
+        data["text"].as_str().unwrap_or_default().trim().to_owned(),
+        low,
+    ))
+}
+
+pub fn synthesize(text: &str) -> Result<(u32, Vec<i16>)> {
+    let text: String = text
+        .replace("[[", "")
+        .replace("]]", "")
+        .chars()
+        .take(700)
+        .collect();
+    let temp = tempfile::tempdir()?;
+    let file = temp.path().join("reply.wav");
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let _core = Library::new(resources().join("libflite.so.1"))?;
+        let _lex = Library::new(resources().join("libflite_cmulex.so.1"))?;
+        let _en = Library::new(resources().join("libflite_usenglish.so.1"))?;
+        let lib = Library::new(resources().join("libflite_cmu_us_slt.so.1"))?;
+        lib.get::<unsafe extern "C" fn() -> c_int>(b"flite_init")?();
+        let voice = lib
+            .get::<unsafe extern "C" fn(*const c_char) -> Handle>(b"register_cmu_us_slt")?(
+            std::ptr::null(),
+        );
+        ensure!(!voice.is_null(), "Couldn't load the bundled voice");
+        let free = *lib.get(b"delete_wave")?;
+        let text = CString::new(text)?;
+        let data =
+            lib.get::<unsafe extern "C" fn(*const c_char, Handle) -> Handle>(
+                b"flite_text_to_wave",
+            )?(text.as_ptr(), voice);
+        ensure!(!data.is_null(), "Could not synthesize reply");
+        let wave = Owned(data, free);
+        let path = CString::new(file.as_os_str().as_encoded_bytes())?;
+        lib.get::<unsafe extern "C" fn(Handle, *const c_char) -> i32>(b"cst_wave_save_riff")?(
+            wave.0,
+            path.as_ptr(),
+        );
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let source = temp.path().join("reply.txt");
+        std::fs::write(&source, text)?;
+        ensure!(
+            std::process::Command::new("/usr/bin/say")
+                .args(["--file-format=WAVE", "--data-format=LEI16@22050", "-o"])
+                .arg(&file)
+                .arg("-f")
+                .arg(source)
+                .status()?
+                .success(),
+            "Local voice unavailable"
+        );
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+        use windows::{
+            core::HSTRING, Media::SpeechSynthesis::SpeechSynthesizer, Storage::Streams::DataReader,
+        };
+        struct Apartment;
+        impl Drop for Apartment {
+            fn drop(&mut self) {
+                unsafe {
+                    RoUninitialize();
+                }
+            }
+        }
+        unsafe {
+            RoInitialize(RO_INIT_MULTITHREADED)?;
+        }
+        let _apartment = Apartment;
+        let synth = SpeechSynthesizer::new()?;
+        let stream = synth
+            .SynthesizeTextToStreamAsync(&HSTRING::from(text))?
+            .get()?;
+        let n = stream.Size()? as u32;
+        let reader = DataReader::CreateDataReader(&stream)?;
+        reader.LoadAsync(n)?.get()?;
+        let mut bytes = vec![0; n as usize];
+        reader.ReadBytes(&mut bytes)?;
+        std::fs::write(&file, bytes)?;
+    }
+    let mut wav = hound::WavReader::open(file)?;
+    ensure!(
+        wav.spec().channels == 1 && wav.spec().bits_per_sample == 16,
+        "Voice must produce 16-bit mono audio"
+    );
+    Ok((
+        wav.spec().sample_rate,
+        wav.samples::<i16>().collect::<Result<_, _>>()?,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn metering() {
+        assert_eq!(super::level(&[i16::MIN]), 100);
+        assert_eq!(super::level(&[0, -1100]), 10);
+    }
+}

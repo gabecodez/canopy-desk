@@ -1,0 +1,923 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod apps;
+mod audio;
+mod commands;
+mod input;
+mod model;
+mod overlay;
+mod ui;
+
+use anyhow::{anyhow, bail, ensure, Result};
+use eframe::egui::{self, ViewportCommand as View};
+use enigo::{Enigo, Mouse};
+use input::{Glide, Keys};
+use overlay::{Area, Overlay};
+use serde_json::{json, Value};
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc::{self, Receiver, Sender},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+fn config() -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_default()
+        .join(".canopy-desk.json")
+}
+fn settings() -> Value {
+    std::fs::read(config())
+        .ok()
+        .and_then(|v| serde_json::from_slice(&v).ok())
+        .filter(Value::is_object)
+        .unwrap_or(json!({}))
+}
+fn save(s: &Value) {
+    if let Ok(data) = serde_json::to_vec_pretty(s) {
+        let _ = std::fs::write(config(), data);
+    }
+}
+fn later(ms: u64) -> Instant {
+    Instant::now() + Duration::from_millis(ms)
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mic {
+    Off,
+    Opening,
+    Hearing,
+    Finishing,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Page {
+    Bubble,
+    Desk,
+    Settings,
+    Review,
+}
+
+enum Approval {
+    Launch(Vec<apps::App>),
+    Search(String),
+    Direct(Value, Option<(i32, i32)>),
+    Model {
+        visual: bool,
+        goal: String,
+        api: Option<model::Api>,
+    },
+    Proposal(Value, (i32, i32)),
+}
+enum Update {
+    Apps(Vec<apps::App>),
+    Progress(String),
+    Installed,
+    Warmed,
+    Reply(Value),
+    Error(String),
+}
+struct JobResult(u64, Update);
+
+struct Desk {
+    input: Enigo,
+    screen: Area,
+    overlay: Overlay,
+    keys: Keys,
+    shortcuts: Receiver<Keys>,
+    binding: Arc<Mutex<String>>,
+    audio: audio::Audio,
+    mic: Mic,
+    continuous: bool,
+    hold: bool,
+    speaking: bool,
+    listen_at: Instant,
+    grid: Option<Area>,
+    marks: [Option<(i32, i32)>; 9],
+    glide: Option<Glide>,
+    ring: Option<((i32, i32), Instant)>,
+    pending: Option<Approval>,
+    review: String,
+    selected: usize,
+    return_page: Page,
+    page: Page,
+    previous: Option<Page>,
+    prefs: Value,
+    entry: String,
+    notice: String,
+    response: String,
+    reply_at: Instant,
+    catalog: Vec<apps::App>,
+    mode: usize,
+    custom: model::Api,
+    approved_api: Option<model::Api>,
+    approved_pointer: Option<(i32, i32)>,
+    transparent: bool,
+    engine: Arc<Mutex<model::Engine>>,
+    ready: bool,
+    warm: bool,
+    goal: String,
+    history: Vec<Value>,
+    visual: bool,
+    tx: Sender<JobResult>,
+    rx: Receiver<JobResult>,
+    serial: u64,
+    stop: Arc<AtomicBool>,
+    busy: bool,
+    queue: std::collections::VecDeque<Value>,
+    next: Instant,
+    after_visual: bool,
+    smoke: bool,
+    started: Instant,
+    smoke_stage: usize,
+    dragging: bool,
+}
+
+impl Desk {
+    fn new(ctx: &egui::Context, smoke: bool) -> Result<Self> {
+        let input = Enigo::new(&enigo::Settings {
+            linux_delay: 2,
+            ..Default::default()
+        })?;
+        let (w, h) = input.main_display()?;
+        let mut prefs = if smoke { json!({}) } else { settings() };
+        if !input::BUTTONS.contains(&prefs["talk_key"].as_str().unwrap_or("")) {
+            prefs["talk_key"] = json!("F8");
+        }
+        let binding = Arc::new(Mutex::new(prefs["talk_key"].as_str().unwrap().to_owned()));
+        let (notify, shortcuts) = mpsc::channel();
+        let key = binding.clone();
+        let wake = ctx.clone();
+        thread::spawn(move || {
+            let Some(device) = device_query::DeviceState::checked_new() else {
+                return;
+            };
+            let mut prev = Keys::default();
+            loop {
+                let now = input::poll(&device, &key.lock().unwrap());
+                if now.approve != prev.approve || now.talk != prev.talk || now.stop != prev.stop {
+                    if notify.send(now).is_err() {
+                        break;
+                    }
+                    wake.request_repaint();
+                }
+                prev = now;
+                thread::sleep(Duration::from_millis(14));
+            }
+        });
+        let (tx, rx) = mpsc::channel();
+        let index = tx.clone();
+        thread::spawn(move || {
+            let _ = index.send(JobResult(0, Update::Apps(apps::discover())));
+        });
+        let ready = model::installed();
+        let page = if prefs["floating"] == false {
+            Page::Desk
+        } else {
+            Page::Bubble
+        };
+        Ok(Self {
+            input,
+            screen: Area(0, 0, w, h),
+            overlay: Overlay::new()?,
+            keys: Keys::default(),
+            shortcuts,
+            binding,
+            audio: audio::Audio::new(),
+            mic: Mic::Off,
+            continuous: false,
+            hold: false,
+            speaking: false,
+            listen_at: Instant::now(),
+            grid: None,
+            marks: [None; 9],
+            glide: None,
+            ring: None,
+            pending: None,
+            review: String::new(),
+            selected: 0,
+            return_page: page,
+            page,
+            previous: None,
+            prefs,
+            entry: String::new(),
+            notice: String::new(),
+            response: String::new(),
+            reply_at: Instant::now(),
+            catalog: vec![],
+            mode: 0,
+            custom: model::Api::default(),
+            approved_api: None,
+            approved_pointer: None,
+            transparent: false,
+            engine: Arc::default(),
+            ready,
+            warm: false,
+            goal: String::new(),
+            history: vec![],
+            visual: false,
+            tx,
+            rx,
+            serial: 1,
+            stop: Arc::default(),
+            busy: false,
+            queue: Default::default(),
+            next: Instant::now(),
+            after_visual: false,
+            smoke,
+            started: Instant::now(),
+            smoke_stage: 0,
+            dragging: false,
+        })
+    }
+    fn persist(&self) {
+        if !self.smoke {
+            save(&self.prefs);
+        }
+    }
+    fn motion(&self) -> bool {
+        self.prefs["motion"] != false
+    }
+    fn button(&self) -> &str {
+        self.prefs["talk_key"].as_str().unwrap_or("F8")
+    }
+    fn stop(&mut self) {
+        self.stop.store(true, Relaxed);
+        self.stop = Arc::default();
+        self.serial += 1;
+        self.audio.cancel();
+        self.mic = Mic::Off;
+        self.speaking = false;
+        self.continuous = false;
+        self.queue.clear();
+        self.approved_pointer = None;
+        self.approved_api = None;
+        self.glide = None;
+        self.ring = None;
+        self.grid = None;
+        self.busy = false;
+        self.after_visual = false;
+        self.visual = false;
+        self.response.clear();
+        if self.pending.take().is_some() {
+            self.page = self.return_page;
+        }
+        self.notice = "Stopped".into();
+    }
+    fn available(&self) -> bool {
+        self.pending.is_none()
+            && !self.busy
+            && !self.after_visual
+            && !self.visual
+            && !self.speaking
+            && self.queue.is_empty()
+            && self.glide.is_none()
+            && self.mic == Mic::Off
+    }
+    fn start(&mut self, hold: bool) {
+        if self.speaking {
+            self.audio.cancel();
+            self.speaking = false;
+        }
+        if !self.available() {
+            return;
+        }
+        self.hold = hold;
+        self.mic = Mic::Opening;
+        self.response.clear();
+        let apps = self.catalog.iter().map(|a| a.name.clone()).collect();
+        self.audio.submit(audio::Job::Listen {
+            hold,
+            pointer: self.prefs["pointer"] == true,
+            apps,
+        });
+    }
+    fn toggle(&mut self) {
+        if self.continuous || self.mic != Mic::Off || self.busy || self.pending.is_some() {
+            self.stop();
+        } else {
+            self.notice.clear();
+            self.continuous = true;
+            self.start(false);
+        }
+    }
+    fn keys(&mut self, now: Keys) -> Result<()> {
+        let old = self.keys;
+        self.keys = now;
+        if now.stop && !old.stop {
+            self.stop();
+            return Ok(());
+        }
+        if now.approve && !old.approve {
+            return self.approve();
+        }
+        if now.talk && !old.talk {
+            if self.continuous {
+                self.stop();
+            } else if self.prefs["activation"] == "continuous" {
+                self.toggle();
+            } else {
+                self.notice.clear();
+                self.start(self.prefs["activation"] != "tap");
+            }
+        }
+        if !now.talk && old.talk && self.hold && matches!(self.mic, Mic::Opening | Mic::Hearing) {
+            self.audio.control.cancel();
+            self.mic = Mic::Finishing;
+        }
+        Ok(())
+    }
+    fn ask(&mut self, approval: Approval, description: String) {
+        if self.page != Page::Review {
+            self.return_page = self.page;
+        }
+        self.page = Page::Review;
+        self.pending = Some(approval);
+        self.review = description;
+        self.selected = 0;
+    }
+    fn dismiss(&mut self) {
+        self.pending = None;
+        self.page = self.return_page;
+        self.visual = false;
+        self.notice = "Skipped".into();
+        self.listen_at = later(250);
+    }
+    fn approve(&mut self) -> Result<()> {
+        let Some(approval) = self.pending.take() else {
+            return Ok(());
+        };
+        self.page = self.return_page;
+        self.listen_at = later(450);
+        match approval {
+            Approval::Launch(list) => {
+                let app = list
+                    .get(self.selected)
+                    .ok_or_else(|| anyhow!("Pick an application"))?;
+                app.launch()?;
+                self.notice = format!("Opened {}", app.name);
+            }
+            Approval::Search(url) => {
+                open::that_detached(url)?;
+                self.notice = "Search opened".into();
+            }
+            Approval::Direct(step, position) => {
+                self.approved_pointer = position;
+                self.enqueue(step, 360)?;
+            }
+            Approval::Model { visual, goal, api } => {
+                self.approved_api = api;
+                self.goal = goal;
+                self.history.clear();
+                self.visual = visual;
+                self.request_model()?;
+            }
+            Approval::Proposal(step, pos) => {
+                self.approved_pointer = Some(pos);
+                self.history.push(step.clone());
+                self.after_visual = true;
+                self.enqueue(step, 450)?;
+            }
+        }
+        Ok(())
+    }
+    fn hear(&mut self, event: audio::Event) -> Result<()> {
+        match event {
+            audio::Event::Started => {
+                if self.mic == Mic::Opening {
+                    self.mic = Mic::Hearing;
+                }
+            }
+            audio::Event::Spoke => {
+                self.speaking = false;
+                self.listen_at = later(350);
+            }
+            audio::Event::Error(e) => {
+                if !self.speaking {
+                    self.continuous = false;
+                }
+                self.mic = Mic::Off;
+                self.speaking = false;
+                self.notice = e;
+            }
+            audio::Event::Heard(text, uncertain) => {
+                self.mic = Mic::Off;
+                self.listen_at = later(120);
+                if text.is_empty() {
+                    return Ok(());
+                }
+                self.submit(&text, uncertain, true)?;
+            }
+        }
+        Ok(())
+    }
+    fn submit(&mut self, text: &str, uncertain: bool, spoken: bool) -> Result<()> {
+        self.response.clear();
+        let Some(step) = commands::route(text) else {
+            self.notice = if self.continuous {
+                "Try again · still listening"
+            } else {
+                "Try “show grid” or “open” followed by an app name"
+            }
+            .into();
+            return Ok(());
+        };
+        let action = step["action"].as_str().unwrap_or("");
+        if spoken
+            && self.prefs["pointer"] == true
+            && !matches!(
+                action,
+                "zoom"
+                    | "move"
+                    | "path"
+                    | "click"
+                    | "right click"
+                    | "double click"
+                    | "mark"
+                    | "return"
+                    | "clear marks"
+                    | "show grid"
+                    | "hide grid"
+                    | "scroll up"
+                    | "scroll down"
+                    | "stop"
+                    | "cancel"
+            )
+        {
+            self.notice = "Pointer focus is on".into();
+            return Ok(());
+        }
+        let value = step["value"].as_str().unwrap_or("");
+        self.notice = text.to_owned();
+        match action {
+            "stop" | "cancel" => self.stop(),
+            "launch" => {
+                let mut choices = apps::matches(&self.catalog, value);
+                if choices.is_empty() {
+                    self.catalog = apps::discover();
+                    choices = apps::matches(&self.catalog, value);
+                }
+                if choices.is_empty() {
+                    self.notice = format!("No app named {value}");
+                } else {
+                    self.ask(
+                        Approval::Launch(choices),
+                        format!("Open an installed app for “{value}”?"),
+                    );
+                }
+            }
+            "local" => {
+                let now = chrono::Local::now();
+                self.reply(match value{
+                    "clock"=>now.format("It’s %I:%M %p").to_string(),
+                    "date"=>now.format("%A, %B %d, %Y").to_string(),
+                    _=>"Try “show grid”, “open” followed by an app name, or “select all then copy”. Click my face to keep listening. Click again to stop.".into()
+                });
+            }
+            "search" => {
+                let (url, site, key) = match step["site"].as_str() {
+                    Some("maps") => (
+                        "https://www.google.com/maps/search/?api=1",
+                        "Google Maps",
+                        "query",
+                    ),
+                    Some("google") => ("https://www.google.com/search", "Google", "q"),
+                    Some("wikipedia") => (
+                        "https://en.wikipedia.org/w/index.php",
+                        "Wikipedia",
+                        "search",
+                    ),
+                    Some("youtube") => {
+                        ("https://www.youtube.com/results", "YouTube", "search_query")
+                    }
+                    _ => ("https://www.amazon.com/s", "Amazon", "k"),
+                };
+                let mut url = url::Url::parse(url)?;
+                url.query_pairs_mut().append_pair(key, value);
+                self.ask(
+                    Approval::Search(url.into()),
+                    format!("Search {site} in your browser?\n\n{value}"),
+                );
+            }
+            "ask" | "assist" => {
+                self.grid = None;
+                self.ring = None;
+                let visual = action == "assist";
+                if self.mode == 0 && !self.ready {
+                    if !self.continuous {
+                        self.page = Page::Settings;
+                    }
+                    self.notice = "Questions need Qwen. Download it in Settings.".into();
+                    return Ok(());
+                }
+                if self.mode > 0 {
+                    self.custom.check(self.mode == 1)?;
+                }
+                let target = if self.mode == 0 {
+                    "on-device Qwen"
+                } else {
+                    &self.custom.url
+                };
+                let what = if visual {
+                    "Share your screen, goal and history for up to 12 steps with"
+                } else {
+                    "Send only this question to"
+                };
+                self.ask(
+                    Approval::Model {
+                        visual,
+                        goal: value.into(),
+                        api: (self.mode != 0).then(|| self.custom.clone()),
+                    },
+                    format!("{what} {target}?\n\n{value}"),
+                );
+            }
+            _ if uncertain || action == "sequence" => {
+                let pos = if matches!(
+                    action,
+                    "click"
+                        | "right click"
+                        | "double click"
+                        | "scroll up"
+                        | "scroll down"
+                        | "mark"
+                        | "sequence"
+                ) && step.get("cell").is_none()
+                {
+                    Some(self.input.location()?)
+                } else {
+                    None
+                };
+                let mut detail = if action == "sequence" {
+                    format!("Run these steps in the focused app?\n{text}")
+                } else {
+                    format!("Did you mean this command?\n{text}")
+                };
+                if let Some((x, y)) = pos {
+                    detail.push_str(&format!("\nPointer at {x}, {y}"));
+                }
+                self.ask(Approval::Direct(step, pos), detail);
+            }
+            _ => self.enqueue(step, if spoken { 0 } else { 1800 })?,
+        }
+        Ok(())
+    }
+    fn enqueue(&mut self, step: Value, delay: u64) -> Result<()> {
+        if delay == 1800 {
+            self.notice = "Switch to your target app".into();
+        }
+        if let Some(steps) = step["steps"].as_array() {
+            self.queue.extend(steps.iter().cloned());
+        } else if step["action"] == "type" {
+            let text = step["value"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .collect::<Vec<_>>();
+            for block in text.chunks(12) {
+                self.queue
+                    .push_back(json!({"action":"type","value":block.iter().collect::<String>()}));
+            }
+        } else {
+            self.queue.push_back(step);
+        }
+        self.next = later(delay);
+        Ok(())
+    }
+    fn glide(&mut self, to: (i32, i32), click: Option<String>) -> Result<()> {
+        self.grid = None;
+        self.ring = None;
+        self.glide = Some(Glide {
+            from: self.input.location()?,
+            to,
+            start: Instant::now(),
+            click,
+            animate: self.motion(),
+        });
+        Ok(())
+    }
+    fn execute(&mut self, ctx: &egui::Context, step: &Value) -> Result<()> {
+        let a = step["action"].as_str().unwrap_or("");
+        if let Some(n) = step["cell"].as_u64() {
+            let rect = self
+                .grid
+                .ok_or_else(|| anyhow!("Say “show grid” first"))?
+                .cell(n);
+            if a == "zoom" {
+                ensure!(rect.2.min(rect.3) >= 36, "Already zoomed in");
+                self.grid = Some(rect);
+            } else {
+                self.glide(rect.center(), (a == "click").then(|| a.to_owned()))?;
+            }
+            return Ok(());
+        }
+        if let (Some(x), Some(y)) = (step["x"].as_u64(), step["y"].as_u64()) {
+            let pos = (
+                (x as i32 * (self.screen.2 - 1) + 500) / 1000,
+                (y as i32 * (self.screen.3 - 1) + 500) / 1000,
+            );
+            return self.glide(pos, (a != "move").then(|| a.to_owned()));
+        }
+        if matches!(a, "type" | "key") {
+            ensure!(
+                !ctx.input(|i| i.focused),
+                "Focus the target app first, then try again"
+            );
+        }
+        if matches!(
+            a,
+            "scroll up" | "scroll down" | "click" | "right click" | "double click" | "mark"
+        ) {
+            if let Some(pos) = self.approved_pointer {
+                input::move_to(&mut self.input, pos)?;
+            }
+        }
+        match a {
+            "show grid" => self.grid = Some(self.screen),
+            "hide grid" => self.grid = None,
+            "path" => {
+                let mut r = self.screen;
+                for n in step["cells"].as_array().unwrap() {
+                    r = r.cell(n.as_u64().unwrap());
+                }
+                self.glide(r.center(), None)?;
+            }
+            "mark" | "return" => {
+                let index = step["slot"].as_u64().unwrap() as usize - 1;
+                if a == "mark" {
+                    self.marks[index] = Some(self.input.location()?);
+                } else {
+                    self.glide(
+                        self.marks[index].ok_or_else(|| anyhow!("Mark that spot first"))?,
+                        None,
+                    )?;
+                }
+            }
+            "clear marks" => self.marks.fill(None),
+            _ => {
+                self.grid = None;
+                input::execute(&mut self.input, step)?;
+            }
+        }
+        Ok(())
+    }
+    fn tick(&mut self, ctx: &egui::Context) -> Result<()> {
+        while let Ok(keys) = self.shortcuts.try_recv() {
+            self.keys(keys)?;
+        }
+        while let Ok((id, event)) = self.audio.rx.try_recv() {
+            if id == self.audio.id {
+                self.hear(event)?;
+            }
+        }
+        while let Ok(JobResult(id, update)) = self.rx.try_recv() {
+            if id != self.serial && id != 0 {
+                continue;
+            }
+            self.update_job(update)?;
+        }
+        if let Some(ref glide) = self.glide {
+            let (point, done) = glide.point();
+            input::move_to(&mut self.input, point)?;
+            if self.motion() {
+                self.ring = Some((point, later(300)));
+            }
+            if done {
+                if let Some(a) = self.glide.take().unwrap().click {
+                    input::click(&mut self.input, &a)?;
+                }
+            }
+        }
+        if self.glide.is_none() && Instant::now() >= self.next {
+            if let Some(step) = self.queue.pop_front() {
+                self.execute(ctx, &step)?;
+                if self.queue.is_empty() {
+                    self.approved_pointer = None;
+                }
+                self.next = later(if step["action"] == "type" { 12 } else { 235 });
+            } else if self.after_visual {
+                self.after_visual = false;
+                if self.history.len() >= 12 {
+                    bail!("Reached the 12-step limit");
+                }
+                self.request_model()?;
+            }
+        }
+        if self.ring.is_some_and(|(_, until)| Instant::now() > until) {
+            self.ring = None;
+        }
+        if self.continuous && self.available() && Instant::now() >= self.listen_at {
+            self.start(false);
+        }
+        self.overlay.show(ctx, self.grid, self.ring.map(|r| r.0))?;
+        Ok(())
+    }
+    fn job(&mut self, run: impl FnOnce() -> Result<Update> + Send + 'static) {
+        self.busy = true;
+        let tx = self.tx.clone();
+        let serial = self.serial;
+        thread::spawn(move || {
+            let _ = tx.send(JobResult(
+                serial,
+                run().unwrap_or_else(|e| Update::Error(format!("{e:#}"))),
+            ));
+        });
+    }
+    fn request_model(&mut self) -> Result<()> {
+        let engine = self.engine.clone();
+        let approved = self.approved_api.clone();
+        let stop = self.stop.clone();
+        let goal = self.goal.clone();
+        let history = self.history.clone();
+        let visual = self.visual;
+        self.notice = if visual {
+            "Reading screen…"
+        } else {
+            "Thinking…"
+        }
+        .into();
+        self.job(move || {
+            let api = match approved {
+                None => engine.lock().unwrap().start(&stop)?,
+                Some(api) => api,
+            };
+            let screen = if visual {
+                thread::sleep(Duration::from_millis(700));
+                ensure!(!stop.load(Relaxed), "Stopped");
+                Some(model::screenshot()?)
+            } else {
+                None
+            };
+            ensure!(!stop.load(Relaxed), "Stopped");
+            Ok(Update::Reply(model::request(
+                &api, &goal, screen, &history,
+            )?))
+        });
+        Ok(())
+    }
+    fn update_job(&mut self, event: Update) -> Result<()> {
+        match event {
+            Update::Apps(list) => {
+                self.catalog = list;
+                return Ok(());
+            }
+            Update::Progress(msg) => {
+                self.notice = msg;
+                return Ok(());
+            }
+            Update::Error(e) => {
+                self.busy = false;
+                self.visual = false;
+                bail!("{e}");
+            }
+            Update::Warmed => {
+                self.warm = true;
+                self.notice = "Qwen is ready".into();
+            }
+            Update::Installed => {
+                self.ready = true;
+                self.notice = "Local model installed".into();
+            }
+            Update::Reply(step) => {
+                if self.approved_api.is_none() {
+                    self.warm = true;
+                }
+                if step["action"] == "done" {
+                    self.visual = false;
+                    self.reply(step["value"].as_str().unwrap_or("").to_owned());
+                } else {
+                    let detail = format!("Approve this step?\n{}\n\nGoal · {}", step, self.goal);
+                    self.ask(Approval::Proposal(step, self.input.location()?), detail);
+                }
+            }
+        }
+        self.busy = false;
+        Ok(())
+    }
+    fn reply(&mut self, text: String) {
+        if self.prefs["read_aloud"] != false && !self.smoke {
+            self.speaking = true;
+            self.audio.submit(audio::Job::Say(text.clone()));
+        }
+        if text.chars().count() > 23 {
+            self.page = Page::Desk;
+        }
+        self.notice = text.clone();
+        self.response = text;
+        self.reply_at = Instant::now();
+    }
+}
+impl Drop for Desk {
+    fn drop(&mut self) {
+        self.stop.store(true, Relaxed);
+        self.audio.cancel();
+        self.engine.lock().unwrap().close();
+    }
+}
+
+fn main() -> Result<()> {
+    let arg = std::env::args().nth(1).unwrap_or_default();
+    if arg == "--verify" {
+        let _backend = audio::Backend::load(&audio::resources())?;
+        #[cfg(any(windows, target_os = "linux"))]
+        ensure!(
+            !audio::synthesize("Canopy is ready.")?.1.is_empty(),
+            "Speech check failed"
+        );
+        return Ok(());
+    }
+    if arg == "--check-app" {
+        for app in apps::matches(
+            &apps::discover(),
+            &std::env::args().nth(2).unwrap_or_default(),
+        ) {
+            println!("{} · {}", app.name, app.path.display());
+        }
+        return Ok(());
+    }
+    if arg == "--test-model" {
+        let mut engine = model::Engine::default();
+        let api = engine.start(&AtomicBool::new(false))?;
+        println!(
+            "{}",
+            model::request(&api, "What is the capital of France? One word.", None, &[])?
+        );
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland") {
+        bail!("Canopy requires an X11 desktop session.");
+    }
+    let smoke = arg == "--smoke";
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Canopy Desk")
+            .with_app_id("Canopy")
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!(
+                "../assets/canopy.png"
+            ))?)
+            .with_inner_size(ui::COMPACT)
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_always_on_top()
+            .with_active(false)
+            .with_transparent(true),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Canopy",
+        options,
+        Box::new(move |cc| Ok(Box::new(Desk::new(&cc.egui_ctx, smoke)?))),
+    )
+    .map_err(|e| anyhow!(e.to_string()))
+}
+
+impl Desk {
+    fn smoke_test(&mut self, ctx: &egui::Context) {
+        if self.previous.is_none() {
+            self.started = Instant::now();
+        }
+        let elapsed = self.started.elapsed().as_millis();
+        if self.smoke_stage == 0 && elapsed > 550 {
+            self.continuous = true;
+            for words in [
+                "unrecognized utterance",
+                "",
+                "open Zzzzzzzzz9999999",
+                "show grid",
+            ] {
+                self.hear(audio::Event::Heard(words.into(), false)).unwrap();
+                assert!(self.continuous);
+            }
+            assert_eq!(self.queue.len(), 1);
+            self.continuous = false;
+            self.visual = true;
+            assert!(!self.available());
+            self.visual = false;
+            self.smoke_stage = 1;
+        }
+        if self.smoke_stage == 1 && elapsed > 1650 {
+            self.grid = None;
+            self.glide(self.screen.cell(5).cell(2).center(), None)
+                .unwrap();
+            self.smoke_stage = 2;
+        }
+        if self.smoke_stage == 2 && elapsed > 2600 {
+            self.page = Page::Desk;
+            self.smoke_stage = 3;
+        }
+        if self.smoke_stage == 3 && elapsed > 3350 {
+            self.page = Page::Settings;
+            self.smoke_stage = 4;
+        }
+        if self.smoke_stage == 4 && elapsed > 4150 {
+            self.submit("select all then copy", false, false).unwrap();
+            assert!(self.pending.is_some());
+            self.smoke_stage = 5;
+        }
+        if elapsed > 4850 {
+            ctx.send_viewport_cmd(View::Close);
+        }
+    }
+}

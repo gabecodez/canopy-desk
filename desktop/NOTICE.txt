@@ -1,0 +1,9 @@
+Canopy Desk is MIT licensed. See LICENSE.
+Source, dependency versions and build instructions are available at
+https://github.com/gabecodez/canopy-desk/tree/main/desktop
+
+Vosk API and the small US English 0.15 model use Apache License 2.0.
+https://alphacephei.com/vosk/models
+PortAudio provides local microphone input and audio output.
+Linux builds use Carnegie Mellon Flite with the CMU US SLT voice.
+See the licenses folder for these components.

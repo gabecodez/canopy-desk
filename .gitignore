@@ -1,12 +1,3 @@
-.venv/
+/desktop/target/
+/desktop/dist/
 *.log
-bin/
-*.user
-__pycache__/
-portable/voice/target/
-portable/build/
-portable/dist/
-portable/Canopy.spec
-portable/speech.zip
-portable/vosk-model-*/
-portable/verified.txt
