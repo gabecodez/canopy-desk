@@ -209,14 +209,12 @@ document.addEventListener('visibilitychange',schedule);
 showScene(0);
 pause(paused);
 
-const pet=$('#pet');
-pet.disabled=false;
-$('#pet-tip').textContent='Try petting the sprout';
-let petTimer;
-pet.onclick=()=>{
-  clearTimeout(petTimer);
-  pet.classList.remove('happy');
-  void pet.offsetWidth;
-  pet.classList.add('happy');
-  petTimer=setTimeout(()=>pet.classList.remove('happy'),1050);
+const listen=$('#listen');
+listen.disabled=false;
+listen.onclick=()=>{
+  const on=listen.getAttribute('aria-pressed')!=='true';
+  listen.setAttribute('aria-pressed',String(on));
+  $('.widget').classList.toggle('listening',on);
+  $('#listen-state').textContent=on?'Listening':'Hold F8';
+  $('#listen-help').textContent=on?'Click to stop':'Click to listen';
 };
