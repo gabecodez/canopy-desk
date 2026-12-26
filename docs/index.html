@@ -34,7 +34,7 @@
 <meta name="theme-color" content="#e3f3f9">
 <script src="common.js?v=1"></script>
 <link rel="icon" href="mark.svg?v=5">
-<link rel="stylesheet" href="site.css?v=13">
+<link rel="stylesheet" href="site.css?v=14">
 <script defer src="site.js?v=12"></script>
 </head>
 <body>
@@ -135,6 +135,35 @@ Download</a>
 <p>US English speech is built in. No account or Python setup required. Optional on-device questions and vision need a separate 2.3 GB download.</p>
 </div><div><h3>Your first minute</h3><ol><li>Open a blank text document and focus it.</li><li>Hold F8, say “type hello world” and release.</li><li>Hold F8 again and say “select all”.</li><li>Try “show grid”, then “zoom five” and “move two”. Use F10 to stop.</li></ol></div>
 </div></section>
+<section class="wrap block" id="compare" aria-labelledby="compare-title">
+<h2 id="compare-title">How Canopy Desk compares</h2>
+<p>Canopy Desk is a free, open-source alternative to Skydive, Opensky and localdive. Dictate, launch apps and control the pointer offline without an account. You can inspect, modify and share the <a href="https://github.com/gabecodez/canopy-desk">Rust source code</a> under the <a href="https://github.com/gabecodez/canopy-desk/blob/main/LICENSE">MIT license</a>.</p>
+<table aria-labelledby="compare-title">
+<thead><tr><th scope="col">Alternative</th><th scope="col">How it works</th><th scope="col">When to choose Canopy Desk</th></tr></thead>
+<tbody>
+<tr>
+<th scope="row"><a href="https://openai.com/index/meet-skydive/">OpenAI Skydive</a></th>
+<td>ChatGPT follows a live view of your desktop as you guide it through a task.</td>
+<td>Open apps and dictate without sharing your screen. For screen tasks, you can run Qwen locally and approve each proposed action.</td>
+</tr>
+<tr>
+<th scope="row"><a href="https://github.com/opensky-desktop/opensky">Opensky</a></th>
+<td>Opensky supports local and hosted models. On Linux, you can add Whisper or use an online voice provider.</td>
+<td>Start speaking offline with the included US English speech model on Linux X11, Windows or Apple Silicon Macs.</td>
+</tr>
+<tr>
+<th scope="row"><a href="https://github.com/EschatiaLabs/localdive">localdive</a></th>
+<td>Local models can perform a task or show you which control to click.</td>
+<td>Say “show grid”, “zoom five”, then “click two” to target a small button. The grid works without a vision model or screenshots.</td>
+</tr>
+<tr>
+<th scope="row"><a href="https://github.com/cjpais/Handy">Handy</a></th>
+<td>Press a shortcut to dictate text into the active app using offline speech recognition.</td>
+<td>Combine dictation with app control. Say “open LibreOffice”, approve the match, then say “type meeting notes” in a document.</td>
+</tr>
+</tbody>
+</table>
+</section>
 <section class="wrap block" id="faq"><h2>Frequently asked questions</h2>
 <details><summary>How do I click a small button by voice?</summary><p>Say “show grid” and find the square that contains the button. If it’s in the center square, say “zoom five”. Repeat with the new square number until the target fills most of a square. Say “click” followed by the square number. To check the pointer position first, say “move” and the number, then “click” when you’re ready.</p></details>
 <details><summary>Do I need to download an AI model for dictation?</summary><p>No. All three <a href="#install">desktop downloads</a> include US English speech recognition. Download Qwen separately for local questions or tasks that involve reading your screen, such as finding a search box.</p></details>
@@ -147,6 +176,7 @@ Download</a>
 <footer class="wrap">
 <a class="brand" href="./"><img src="mark.svg?v=5" width="32" height="32" alt="">Canopy Desk</a>
 <a href="privacy.html">Privacy policy</a>
+<a href="#compare">Compare alternatives</a>
 <a href="terms.html">Terms &amp; conditions</a>
 <a href="https://github.com/gabecodez/canopy-desk/blob/main/LICENSE">MIT license</a>
 <a href="https://github.com/gabecodez/canopy-desk">GitHub ↗</a>
