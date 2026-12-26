@@ -218,3 +218,28 @@ listen.onclick=()=>{
   $('#listen-state').textContent=on?'Listening':'Hold F8';
   $('#listen-help').textContent=on?'Click to stop':'Click to listen';
 };
+
+// Specular highlights stay on the rim, leaving the text clear.
+const controls='.pill, .scenes button, .seg button, #play, .next, #listen, #results button, #reset';
+const springs=new WeakMap();
+document.addEventListener('pointermove',event=>{
+  if(motion.matches || event.pointerType!=='mouse') return;
+  const control=event.target.closest(controls);
+  if(!control) return;
+  const rect=control.getBoundingClientRect();
+  control.style.setProperty('--glint', (10+80*(event.clientX-rect.left)/rect.width)+'%');
+},{passive:true});
+document.addEventListener('click',event=>{
+  if(!event.isTrusted || motion.matches) return;
+  const control=event.target.closest(controls);
+  if(!control?.animate) return;
+  springs.get(control)?.cancel();
+  const bounce=control.animate([
+    {scale:'1.035 .92'},
+    {scale:'.97 1.065',offset:.30},
+    {scale:'1.016 .98',offset:.56},
+    {scale:'.995 1.009',offset:.78},
+    {scale:'1'}
+  ],{duration:420,easing:'ease-out'});
+  springs.set(control,bounce);
+});
