@@ -152,6 +152,56 @@ const cover = $('.showcase');
 const play = $('#play');
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
 let scene = 0, timer, paused = motion.matches;
+const theme = $('#theme');
+const meadow = $('#meadow');
+const saveData = navigator.connection?.saveData;
+let inView = true;
+
+// The poster remains behind the moving field, so the sky stays sharp and
+// slow connections or blocked autoplay never leave the header empty.
+function updateMeadow(){
+  const variant = document.documentElement.dataset.theme === 'dark' ? 'night' : 'day';
+  if(meadow.dataset.variant !== variant){
+    meadow.pause();
+    meadow.classList.remove('ready');
+    meadow.dataset.variant = variant;
+    meadow.removeAttribute('src');
+    meadow.load();
+  }
+  if(paused || motion.matches || saveData || document.hidden || !inView){
+    meadow.pause();
+    return;
+  }
+  if(!meadow.hasAttribute('src')){
+    const codec = meadow.canPlayType('video/webm; codecs="vp9"') ? 'webm' : 'mp4';
+    meadow.src = 'meadow-'+variant+'.'+codec;
+  }
+  meadow.play().catch(()=>{}); // Autoplay is optional.
+}
+meadow.addEventListener('playing',()=>meadow.classList.add('ready'));
+meadow.addEventListener('error',()=>meadow.classList.remove('ready'));
+if('IntersectionObserver' in window){
+  new IntersectionObserver(([entry])=>{
+    inView=entry.isIntersecting;
+    updateMeadow();
+  }).observe($('header'));
+}
+function showTheme(value){
+  applyTheme(value);
+  theme.setAttribute('aria-pressed',String(value==='dark'));
+  theme.title=value==='dark'?'Switch to light mode':'Switch to dark mode';
+  updateMeadow();
+}
+theme.hidden=false;
+theme.onclick=()=>{
+  savedTheme=document.documentElement.dataset.theme==='dark'?'light':'dark';
+  try { localStorage.setItem('canopy-theme',savedTheme); } catch {}
+  showTheme(savedTheme);
+};
+systemTheme.addEventListener('change',event=>{
+  if(!savedTheme) showTheme(event.matches?'dark':'light');
+});
+showTheme(document.documentElement.dataset.theme);
 function schedule(){
   clearTimeout(timer);
   if(!paused && !document.hidden) timer=setTimeout(()=>showScene((scene+1)%scenes.length),7200);
@@ -191,13 +241,13 @@ function showScene(index){
 }
 function pause(value){
   paused=value;
-  play.textContent=value?'▶':'Ⅱ';
+  play.classList.toggle('paused',value);
+  updateMeadow();
   play.setAttribute('aria-label',value?'Play demonstration':'Pause demonstration');
   if(value) cover.classList.remove('playing');
   schedule();
 }
-play.hidden=false;
-$('.scenes').hidden=false;
+$('.scene-controls').hidden=false;
 play.onclick=()=>pause(!paused);
 choices('.scenes',i=>{
   pause(true);
@@ -205,7 +255,7 @@ choices('.scenes',i=>{
   $('#narration').textContent=scenes[i].slice(0,2).join('. ');
 });
 motion.addEventListener('change',()=>pause(motion.matches));
-document.addEventListener('visibilitychange',schedule);
+document.addEventListener('visibilitychange',()=>{schedule();updateMeadow()});
 showScene(0);
 pause(paused);
 
@@ -220,7 +270,7 @@ listen.onclick=()=>{
 };
 
 // Specular highlights stay on the rim, leaving the text clear.
-const controls='.pill, .scenes button, .seg button, #play, .next, #listen, #results button, #reset';
+const controls='.pill, .scenes button, .seg button, #theme, #play, .next, #listen, #results button, #reset';
 const springs=new WeakMap();
 document.addEventListener('pointermove',event=>{
   if(motion.matches || event.pointerType!=='mouse') return;
