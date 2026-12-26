@@ -1,6 +1,6 @@
 # Canopy Desk
 
-[Website and command guide](https://gabecodez.github.io/canopy-desk/) · [Release files](https://github.com/gabecodez/canopy-desk/releases/latest)
+[Website and command guide](https://getcanopydesk.app/) · [Release files](https://github.com/gabecodez/canopy-desk/releases/latest)
 
 A floating voice and text control for your desktop, written in Rust. Every desktop package includes offline US English speech recognition. Desktop shortcuts, the companion and pointer controls run locally. Optional local questions and vision need a one-time model download. Online searches require internet.
 
