@@ -33,8 +33,11 @@ void main(){
   offset+=toPoint/max(length(toPoint),1.)*(pulse*9.+touch*4.*bell(length(toPoint),38.));
   vec2 sampleAt=(origin+uv*size+offset)/fieldSize;
   vec3 grass=texture2D(field,sampleAt).rgb;
-  vec3 tint=mix(vec3(.012,.096,.12),vec3(.52,1.,.76),primary);
-  vec3 c=mix(grass,tint,mix(.68,.71,primary)-rim*.31);
+  // Keep the moving texture but let the lens read as clear silver glass.
+  float luminance=dot(grass,vec3(.2126,.7152,.0722));
+  vec3 scene=mix(vec3(luminance),grass,.16);
+  vec3 tint=mix(vec3(.035,.054,.105),vec3(.94,.96,1.),primary);
+  vec3 c=mix(scene,tint,mix(.68,.76,primary)-rim*.31);
   // Moving sky reflections and caustics along the curved water surface.
   vec2 light=normalize(vec2(.63*sin(time*.8+primary*2.)-.36,-1.)+touch*vec2((pointer.x/size.x-.5)*2.,.32));
   float facing=dot(normal,light);
@@ -51,7 +54,7 @@ void main(){
   float crest=bell(inset-r*(.15+.027*flow),r*.095);
   float caustic=bell(inset-r*(.19+.042*flow),r*.155);
   c*=1.-.19*bell(inset-4.,5.);
-  c+=vec3(.48,.91,1.)*(.18+.32*under+.15*bounce)*caustic*(1.-upper);
+  c+=vec3(.81,.89,1.)*(.18+.32*under+.15*bounce)*caustic*(1.-upper);
   float highlight=edge*(.37+.94*gleam+.73*bounce);
   highlight+=upper*(crest*(.14+.65*spot+.23*gleam)+.19*bell(inset,r*.44));
   highlight+=(1.-upper)*bell(inset-3.-.74*flow,1.22)*(.16+.50*under);

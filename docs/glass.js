@@ -86,7 +86,7 @@ const contrast=matchMedia('(prefers-reduced-transparency:reduce),(prefers-contra
 function startWater(){
   if(contrast.matches || video.paused) return;
   video.removeEventListener('playing',startWater);
-  import('./water.js?v=1').then(({water})=>water(group,video)).catch(error=>{group.classList.remove('water');console.warn('Water surface unavailable', error.message)});
+  import('./water.js?v=2').then(({water})=>water(group,video)).catch(error=>{group.classList.remove('water');console.warn('Water surface unavailable', error.message)});
 }
 video.addEventListener('playing',startWater);
 startWater();
