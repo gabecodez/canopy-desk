@@ -141,3 +141,70 @@ if(recommended>=0){
   $('#primary').textContent=download.textContent;
   $('#primary').href=download.href;
 }
+
+// Illustrations only. These examples never open a browser, listen, or send data.
+const scenes = [
+ ['Find an umbrella on Amazon that is blue.', 'Open Amazon.com in your browser?', ''],
+ ['Why does rain smell good?', 'That smell is called petrichor. Rain releases earthy scents from soil.', 'Optional Qwen download · F9 sends text only'],
+ ['Move five two', 'Point at the top middle of square five without clicking.', 'grid']
+];
+const cover = $('.showcase');
+const play = $('#play');
+const motion = matchMedia('(prefers-reduced-motion: reduce)');
+let scene = 0, timer, paused = motion.matches;
+function schedule(){
+  clearTimeout(timer);
+  if(!paused && !document.hidden) timer=setTimeout(()=>showScene((scene+1)%scenes.length),7200);
+}
+function showScene(index){
+  scene=index;
+  const [request,response,example]=scenes[index];
+  cover.classList.remove('playing');
+  cover.dataset.scene=String(index);
+  select('.scenes',index);
+  $('#request').textContent=request;
+  const line=$('#response');
+  line.replaceChildren();
+  response.split(' ').forEach((word,i)=>{
+    const span=document.createElement('span');
+    span.textContent=word;
+    span.style.setProperty('--i',i+3);
+    line.append(span,' ');
+  });
+  $('#shopping').hidden=index!==0;
+  const sample=$('#example');
+  sample.hidden=index===0;
+  sample.replaceChildren();
+  if(example==='grid'){
+    for(let i=1;i<=9;i++){
+      const tile=document.createElement('b');
+      if(i===5){
+        tile.setAttribute('aria-label','Square five, then square two');
+        for(let j=1;j<=9;j++) tile.append(document.createElement('span'));
+      }else tile.textContent=i;
+      sample.append(tile);
+    }
+  }else sample.textContent=example;
+  void cover.offsetWidth;
+  if(!paused) cover.classList.add('playing');
+  schedule();
+}
+function pause(value){
+  paused=value;
+  play.textContent=value?'▶':'Ⅱ';
+  play.setAttribute('aria-label',value?'Play demonstration':'Pause demonstration');
+  if(value) cover.classList.remove('playing');
+  schedule();
+}
+play.hidden=false;
+$('.scenes').hidden=false;
+play.onclick=()=>pause(!paused);
+choices('.scenes',i=>{
+  pause(true);
+  showScene(i);
+  $('#narration').textContent=scenes[i].slice(0,2).join('. ');
+});
+motion.addEventListener('change',()=>pause(motion.matches));
+document.addEventListener('visibilitychange',schedule);
+showScene(0);
+pause(paused);

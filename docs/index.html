@@ -9,12 +9,12 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Canopy Desk">
 <meta property="og:url" content="https://gabecodez.github.io/canopy-desk/">
-<meta property="og:title" content="Click without a mouse | Canopy Desk">
+<meta property="og:title" content="Canopy Desk | Desktop voice control">
 <meta property="og:description" content="Explore the mouse grid demo without a microphone. Get free offline dictation and voice commands for Windows, macOS and Linux X11.">
 <meta property="og:image" content="https://gabecodez.github.io/canopy-desk/preview.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Canopy Desk showing a numbered mouse grid over a mountain lake.">
+<meta property="og:image:alt" content="Canopy Desk demonstrating an Amazon search for a blue umbrella.">
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
 {
@@ -32,26 +32,48 @@
 }
 </script>
 <meta name="theme-color" content="#f8f8ef">
-<link rel="icon" href="mark.svg">
-<link rel="stylesheet" href="site.css?v=2">
-<script defer src="site.js?v=2"></script>
+<link rel="icon" href="mark.svg?v=4">
+<link rel="stylesheet" href="site.css?v=4">
+<script defer src="site.js?v=4"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header><nav aria-label="Main">
-<a class="brand" href="./"><img src="mark.svg" width="38" height="38" alt="">Canopy Desk</a>
+<a class="brand" href="./"><img src="mark.svg?v=4" width="38" height="38" alt="">Canopy Desk</a>
 <div class="links"><a href="#demo">Demo</a><a href="#commands">Commands</a><a href="#privacy">Privacy</a><a href="#faq">FAQ</a></div>
 <a class="github" href="https://github.com/gabecodez/canopy-desk">GitHub ↗</a>
-<a class="pill" href="#install">Get Canopy ↓</a>
+<a class="pill" href="#install">Download ↓</a>
 </nav></header>
 <main id="main">
-<div class="hero wrap">
-<div><a class="version" href="https://github.com/gabecodez/canopy-desk/releases/tag/v0.3.0"><i></i> v0.3.0 &nbsp; · &nbsp; Free &amp; open source ↗</a>
-<h1>Click without <br><em>a mouse.</em></h1>
-<p>Say “show grid” to number your screen, then “click five” to click the center. Canopy Desk also lets you scroll and dictate text by voice, even offline.</p>
-<div class="actions"><a class="pill" id="primary" href="#install">Get Canopy free ↓</a><a href="#commands">Explore commands →</a></div>
-<small>Windows &nbsp; / &nbsp; macOS &nbsp; / &nbsp; Linux&nbsp;X11</small></div>
-<section id="demo" aria-label="Voice control demo for the mouse grid and dictation">
+<section class="hero" id="demo" aria-label="Canopy Desk product demonstration">
+<div class="wrap">
+<h1>Voice control for your desktop</h1>
+<p>Hold <kbd>F8</kbd> to speak. Release it to run a command.</p>
+<div class="showcase" data-scene="0">
+<div class="demo-title"><span><img src="mark.svg?v=4" width="29" height="29" alt="">Canopy Desk</span><button id="play" hidden aria-label="Pause demonstration">Ⅱ</button></div>
+<div class="dialog">
+<div id="request">Find an umbrella on Amazon that is blue.</div>
+<div class="response"><img src="mark.svg?v=4" width="36" height="36" alt="Canopy"><div id="response">Open Amazon.com in your browser?</div></div>
+</div>
+<div class="sample">
+<div id="shopping"><img src="umbrella.svg" alt="" width="64" height="64"><span>Search for <strong>blue umbrella</strong></span><span class="approve">F9 &nbsp; Approve</span></div>
+<div id="example" hidden></div>
+</div>
+<svg id="cursor" aria-hidden="true" viewBox="0 0 52 58"><path d="M6 6 46 24 29 29 38 45 28 51 19 34 9 46Z" stroke="#113e35" stroke-width="4" stroke-linejoin="round" fill="#bdf6ad"/><path d="M14 20v3m7-1v3" stroke="#113e35" stroke-width="3" stroke-linecap="round"/></svg>
+</div>
+<span id="narration" role="status"></span><div class="scenes" hidden><button aria-pressed="true">Search</button><button aria-pressed="false">Ask locally</button><button aria-pressed="false">Move the pointer</button></div>
+<p class="caption">Simulated examples · No mic or live searches</p>
+</div></section>
+<div class="install-row wrap"><div><h2>Download Canopy Desk</h2>
+<p>Free for Windows, macOS and Linux X11. Offline US English speech included.</p></div>
+<div class="actions"><a class="pill" id="primary" href="#install">Choose your download ↓</a><a href="#install">Setup &amp; other platforms</a></div></div>
+<div class="walkthrough wrap">
+<div><a class="version" href="https://github.com/gabecodez/canopy-desk/releases/tag/v0.4.0"><i></i> v0.4.0 · Release notes ↗</a>
+<h2>Move and click by voice</h2>
+<p>Say “show grid” to number your screen. Choose a square to zoom in, then say “click” and the smaller square’s number.</p>
+<p>For a shortcut, say “move five two” to point inside the center square. Save that spot with “mark one” and revisit it with “return one”. Marks last until you clear them or quit.</p>
+<a href="#commands">Browse voice commands ↓</a></div>
+<section id="grid-demo" aria-label="Voice control demo for the mouse grid and dictation">
 <div class="screen">
 <div class="bar"><span class="dots">● ● ●</span> Canopy · Playground <span>⌁</span></div>
 <div id="scene">
@@ -66,10 +88,10 @@
 <div class="demo-controls" hidden><div class="seg" id="modes"><button aria-pressed="true">Point</button><button aria-pressed="false">Dictate</button></div><button class="next" id="next">Try “zoom five” →</button></div>
 <p id="hint">In the app, say “zoom five” to divide the middle square into nine smaller targets.</p>
 </section></div>
-<div class="strip"><div class="wrap"><strong>Start with three keys</strong><span><kbd>F8</kbd> Listen</span><span><kbd>F9</kbd> Approve a vision step</span><span><kbd>F10</kbd> Stop</span></div></div>
+<div class="strip"><div class="wrap"><strong>Keyboard controls</strong><span><kbd>F8</kbd> Hold to talk</span><span><kbd>F9</kbd> Approve a request</span><span><kbd>F10</kbd> Stop</span></div></div>
 <section class="wrap block" id="commands">
-<small>Command library</small><h2>Voice commands for Canopy Desk</h2>
-<p>Tap F8 before each command. To try offline dictation, open a blank document in a word processor and say “type meet me by the lake”. Then try “select all” and “bold”.</p>
+<small>Command library</small><h2>Voice commands</h2>
+<p>Hold F8 for each command. To try offline dictation, open a blank document in a word processor and say “type meet me by the lake”. Then try “select all” and “bold”.</p>
 <div id="command-browser" hidden>
 <div class="tools"><input id="search" type="search" placeholder="Search commands…" aria-label="Search commands">
 <select id="platform" aria-label="Filter by platform"><option>All platforms</option><option>Windows</option><option>macOS</option><option>Linux X11</option></select></div>
@@ -84,6 +106,10 @@
 <dt>zoom five</dt><dd>With the grid open, subdivide the middle square. Use any number from one to nine.</dd>
 <dt>move two</dt><dd>Move to the top middle square of the grid without clicking.</dd>
 <dt>click two</dt><dd>Click the center of square two. Use a number from one through nine.</dd>
+<dt>move five two</dt><dd>Point without opening the grid. Use two to four numbers to narrow the target from the full display.</dd>
+<dt>mark one</dt><dd>Save the current pointer position in slot one through nine for this session.</dd>
+<dt>return one</dt><dd>Move to the saved position without clicking. The spot stays fixed even if a window moves.</dd>
+<dt>clear marks</dt><dd>Forget all nine saved positions.</dd>
 <dt>hide grid</dt><dd>Dismiss the grid without clicking.</dd>
 <dt>click</dt><dd>Click at the current pointer location.</dd>
 <dt>double click</dt><dd>Double-click at the current pointer location.</dd>
@@ -127,41 +153,46 @@
 <dt>up</dt><dd>Press the up arrow key.</dd>
 <dt>down</dt><dd>Press the down arrow key.</dd>
 </dl></section>
+<section><h3>Requests</h3><dl>
+<dt>find a blue umbrella on Amazon</dt><dd>Review the search terms and press F9 to open Amazon.com. Requires a browser and internet. No model is needed.</dd>
+<dt>ask why is the sky blue</dt><dd>Choose a model in Settings. F9 sends only the question. The reply cannot control the desktop.</dd>
+<dt>assist find the search box</dt><dd>Choose a vision model. Review the screen access request and each proposed step before pressing F9.</dd>
+</dl></section>
 <section><h3>Listening</h3><dl>
 <dt>stop</dt><dd>Disarm continuous listening or dismiss the grid. Press F10 during a vision task.</dd>
 <dt>cancel</dt><dd>Stop listening between commands. F10 also cancels pending work.</dd>
 </dl></section>
 </details>
 </section>
-<section id="privacy"><div class="wrap block"><small>Data &amp; permissions</small><h2>How offline voice control works</h2>
+<section id="privacy"><div class="wrap block"><small>Data &amp; permissions</small><h2>What runs on your computer</h2>
 <div class="cols">
-<article><span>01</span><h3>Offline speech</h3><p>Canopy Desk uses Vosk to recognize US English on your computer. Dictation, mouse control and keyboard shortcuts work without an account, an internet connection or screen sharing.</p></article>
-<article><span>02</span><h3>Local vision</h3><p>Choose On-device vision for a one-time download. Qwen runs on your computer through llama.cpp. Screen images, goals and action history stay on your device.</p></article>
-<article><span>03</span><h3>Bring your own key</h3><p>Choose a compatible HTTPS provider. It receives the same visual context and may charge for requests. Canopy keeps your API key in memory for the session.</p></article>
+<article><span>01</span><h3>Offline speech</h3><p>Rust handles microphone input while Vosk recognizes speech on your computer. Enable Pointer focus in Settings for a smaller vocabulary tuned to mouse commands. Turn it off for dictation. Dictation, mouse control and keyboard shortcuts work without an account, an internet connection or screen sharing.</p></article>
+<article><span>02</span><h3>Local questions and vision</h3><p>Download Qwen once to answer questions or review screenshots offline. Warm up the model in advance, then unload it to free memory. Questions use text only.</p></article>
+<article><span>03</span><h3>Optional online services</h3><p>Amazon searches open in your browser after approval. If you choose a hosted model, it receives approved questions or screen context and may charge for requests. Your key stays in memory.</p></article>
 </div>
 <details><summary>How do I set up a vision model?</summary>
-<p>Select <strong>On-device vision</strong>, then <strong>Download local vision</strong>. Keep Canopy open until it says ready. The first download needs internet. After that you can work offline, including screen tasks. Model speed depends on available memory and hardware.</p><p>Already running a compatible model? Choose Local server to connect to it instead. For BYOK, check the endpoint before entering your key. The provider must accept Chat Completions with inline images.</p>
+<p>In Settings select <strong>On-device vision</strong>, then <strong>Download local vision</strong>. If the transfer stops, try again to resume where supported. The first download needs internet. After that you can work offline, including screen tasks. Model speed depends on available memory and hardware.</p><p>Already running a compatible model? Choose Local server to connect to it instead. For BYOK, check the endpoint before entering your key. The provider must accept Chat Completions with inline images.</p>
 <p>Say “assist find the search box”. F9 first approves capture for up to 12 rounds, then approves each proposed action separately. Hide private windows and notifications first. Review the target before every step. F10 stops further work but cannot undo input or recall requests.</p></details>
 </div></section>
-<section id="install" class="wrap block"><small>Desktop apps · Preview</small><h2>Download Canopy Desk</h2>
+<section id="install" class="wrap block"><small>Desktop apps · Preview</small><h2>Installation and permissions</h2>
 <div class="seg" id="systems" hidden><button aria-pressed="true">Windows</button><button aria-pressed="false">macOS</button><button aria-pressed="false">Linux X11</button></div>
 <div class="setup">
 <div id="instructions">
 <article><h3>Windows · 64-bit</h3><p>Download Canopy.exe and double-click it. Allow microphone access when prompted. The app is unsigned and Windows may show a warning.</p><a class="pill" href="https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy.exe">Download for Windows ↓</a></article>
-<article><h3>Mac · Apple Silicon</h3><p>Open the ZIP and drag Canopy to Applications. Grant microphone, accessibility and input monitoring permissions. Vision also needs screen recording access. This preview is not notarized and macOS may block it.</p><a class="pill" href="https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy-Mac-ARM64.zip">Download for Mac ↓</a></article>
-<article><h3>Linux · x64 X11</h3><p>Extract the archive in your file manager and double-click Canopy. Use an X11 session. Wayland is unsupported. Tested on Ubuntu 22.04 with a virtual display.</p><a class="pill" href="https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy-Linux-x64.tar.gz">Download for Linux ↓</a></article>
-<p>US English speech is built in. No account, Python setup or terminal commands. Optional on-device vision downloads about 2.3 GB once.</p>
-</div><div><h3>Your first minute</h3><ol><li>Open a blank text document and focus it.</li><li>Tap F8, say “type hello world” and pause.</li><li>Tap F8 again. Say “select all”.</li><li>Try “show grid”, then “zoom five” and “move two”. Use F10 to stop.</li></ol><a href="https://github.com/gabecodez/canopy-desk/releases">Release notes &amp; files ↗</a></div>
+<article><h3>Mac · Apple Silicon</h3><p>Open the ZIP and drag Canopy to Applications. Grant microphone, accessibility and input monitoring permissions. Vision also needs screen recording access. This preview is not notarized and macOS may block it.</p><a class="pill" href="https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy-Mac-ARM64.zip">Mac · Apple Silicon ↓</a></article>
+<article><h3>Linux · x64 X11</h3><p>Extract the archive. Open the Canopy folder and run Canopy. Keep the folder together. The optional add-to-menu.sh script adds the launcher icon. Use an X11 session. Wayland is unsupported. Tested on Ubuntu 22.04 with a virtual display.</p><a class="pill" href="https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy-Linux-x64.tar.gz">Download for Linux ↓</a></article>
+<p>US English speech is built in. No account or Python setup required. Optional on-device questions and vision need a separate 2.3 GB download.</p>
+</div><div><h3>Your first minute</h3><ol><li>Open a blank text document and focus it.</li><li>Hold F8, say “type hello world” and release.</li><li>Hold F8 again and say “select all”.</li><li>Try “show grid”, then “zoom five” and “move two”. Use F10 to stop.</li></ol><a href="https://github.com/gabecodez/canopy-desk/releases">Release notes &amp; files ↗</a></div>
 </div></section>
 <section class="wrap block" id="faq"><small>Help</small><h2>Frequently asked questions</h2>
-<details><summary>How do I click a small button by voice?</summary><p>Say “show grid” and find the square that contains the button. If it’s in the center square, say “zoom five”. Repeat with the new square number until the target fills most of a square. Say “click” followed by the square number. To check the pointer position first, say “move” and the number, then “click” when you’re ready. <a href="#demo">Try the mouse grid</a> without a microphone.</p></details>
-<details><summary>Do I need to download an AI model for dictation?</summary><p>No. All three <a href="#install">desktop downloads</a> include US English speech recognition. The optional vision model is for tasks that involve reading your screen, such as finding a search box.</p></details>
-<details><summary>Can I use Canopy hands-free?</summary><p>Enable Keep listening before pressing F8. Canopy listens again after direct commands without a wake word. Nearby voices can trigger actions. Say “stop” between commands or press F10. Vision approvals still require a key or button.</p></details>
-<details><summary>Why isn’t F8 working?</summary><p>Try Fn + F8 on keyboards with media keys, or use Listen in the app. Check the default microphone, system permissions and the selected input device. Make sure the target app has focus.</p></details>
+<details><summary>How do I click a small button by voice?</summary><p>Say “show grid” and find the square that contains the button. If it’s in the center square, say “zoom five”. Repeat with the new square number until the target fills most of a square. Say “click” followed by the square number. To check the pointer position first, say “move” and the number, then “click” when you’re ready. <a href="#grid-demo">Try the mouse grid</a> without a microphone.</p></details>
+<details><summary>Do I need to download an AI model for dictation?</summary><p>No. All three <a href="#install">desktop downloads</a> include US English speech recognition. Download Qwen separately for local questions or tasks that involve reading your screen, such as finding a search box.</p></details>
+<details><summary>Can I use Canopy hands-free?</summary><p>In Settings choose Keep listening, then press F8. You can also choose tap mode for one command at a time. Canopy listens again after direct commands without a wake word. Nearby voices can trigger actions. Say “stop” between commands or press F10. Vision approvals still require a key or button.</p></details>
+<details><summary>Why isn’t F8 working?</summary><p>Try Fn + F8 on keyboards with media keys, or click the sprout in the app. Check the default microphone, system permissions and the selected input device. Make sure the target app has focus.</p></details>
 <details><summary>Does it work across multiple monitors?</summary><p>The Windows grid and vision controls target the primary screen. Use one display for the macOS and Linux preview. Try a blank document before working in other apps.</p></details>
 <details><summary>Is Canopy free to use and modify?</summary><p>Yes. The app is released under the <a href="https://github.com/gabecodez/canopy-desk/blob/main/LICENSE">MIT license</a>. External models have their own terms. Canopy is independent and unaffiliated with OpenAI.</p></details>
 </section></main>
-<footer class="wrap"><a class="brand" href="./"><img src="mark.svg" width="32" height="32" alt="">Canopy Desk</a><a href="https://github.com/gabecodez/canopy-desk/issues">Report an issue ↗</a><a href="#main">Back to top ↑</a></footer>
+<footer class="wrap"><a class="brand" href="./"><img src="mark.svg?v=4" width="32" height="32" alt="">Canopy Desk</a><a href="https://github.com/gabecodez/canopy-desk/issues">Report an issue ↗</a><a href="#main">Back to top ↑</a></footer>
 <script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"36ef973e33aa4863bb3443e5e3e0b329"}'></script>
 </body></html>
 

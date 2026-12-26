@@ -2,26 +2,34 @@
 
 [Website and command guide](https://gabecodez.github.io/canopy-desk/) · [Release files](https://github.com/gabecodez/canopy-desk/releases/latest)
 
-Open-source voice control for your desktop. Every desktop package includes offline US English speech recognition. You can use every feature locally, including screen analysis. The optional vision model needs a one-time download.
+Open-source voice control for your desktop. Every desktop package includes offline US English speech recognition. You can use every feature locally, including screen analysis. Optional local questions and vision need a one-time model download. Online searches require internet.
 
 | Platform | Download | Start |
 | --- | --- | --- |
 | Windows x64 | [Canopy.exe](https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy.exe) | Double-click the file. |
 | Mac with Apple Silicon | [Canopy-Mac-ARM64.zip](https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy-Mac-ARM64.zip) | Open the ZIP and move Canopy to Applications. |
-| Linux x64 X11 | [Canopy-Linux-x64.tar.gz](https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy-Linux-x64.tar.gz) | Extract the archive and open Canopy. |
+| Linux x64 X11 | [Canopy-Linux-x64.tar.gz](https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy-Linux-x64.tar.gz) | Extract the archive and run Canopy inside its folder. Keep the folder together. Run add-to-menu.sh for an optional launcher icon. |
 
 Preview builds. Windows is unsigned. macOS is ad-hoc signed and unnotarized. System security settings may prevent launch. Grant microphone access when prompted. On Mac also allow Accessibility and Input Monitoring, and Screen Recording for vision. Restart after permission changes. Use Fn with the shortcuts if your keyboard defaults to media controls. Wayland is unsupported.
 
 ## First minute
 
-1. Focus a blank document. Tap F8 and say **type hello world**.
-2. Tap F8 again and say **select all**.
-3. Try **show grid**, **zoom five**, then **move two**. Say **click two** instead to click the center of the top middle region.
-4. F10 stops listening and cancels pending work. Direct commands execute immediately. Keep listening has no wake word, so nearby speech can trigger actions.
+1. Focus a blank document. Hold F8, wait for **Listening**, say **type hello world**, then release.
+2. Hold F8 again and say **select all**. Direct commands execute immediately. F10 stops listening and cancels pending work.
+3. Say **show grid**, **zoom five**, then **move two**. To skip the overlay, say **move five two** in one breath. Use two to four numbers to point at nested cells without clicking.
+4. Say **mark one** to remember the current pointer position. **Return one** points there again. Use slots one through nine. These are fixed positions, even when a window moves. **Clear marks** or quit to forget them.
+
+The sprout starts listening with a click. Settings offers tap-to-talk, continuous listening and Pointer focus. Continuous listening has no wake word, so nearby speech can trigger actions. Pointer focus narrows speech to the grid, marks, clicks and scrolling. Turn it off for dictation and questions. Held commands time out after 30 seconds. Disable motion to hide the animated pointer guide.
+
+## Questions and searches
+
+- **Find an umbrella on Amazon that is blue** previews a search for “blue umbrella”. F9 opens Amazon.com in your browser. It does not purchase anything. This search needs no model.
+- **Ask why does it rain** sends only the question to the selected model after F9 approval. The reply is text only and cannot run commands. Use the **ask** prefix for arbitrary questions.
+- Type a request in the panel and press Enter to run it after two seconds. Switch focus to the target window for direct desktop actions.
 
 ## Visual assistance
 
-- **On-device vision** runs Qwen3-VL 2B Q8 via llama.cpp on your computer. Select it and click **Download local vision** once. Leave the app open for the roughly 2.3 GB transfer from GitHub and Hugging Face. Files are checked against pinned SHA-256 hashes. After setup, inference works offline. The local server runs on loopback and exits when the app closes. Older CPUs, low memory and older Linux distributions may prevent model startup.
+- **On-device vision** runs Qwen3-VL 2B Q8 via llama.cpp on your computer. Select it and click **Download local vision** once. Leave the app open for the roughly 2.3 GB transfer from GitHub and Hugging Face. Files are checked against pinned SHA-256 hashes. Retry interrupted downloads to resume where supported. After setup, inference works offline. Use Warm up vision before your first request or Unload vision to release memory. The local server runs on loopback and exits when the app closes. Older CPUs, low memory and older Linux distributions may prevent model startup.
 - **Local server** connects to your own loopback Chat Completions endpoint, including Ollama. Ensure your server processes requests locally.
 - **BYOK** uses an HTTPS vision provider and a session-only key. Only this mode requires a provider account. Check the endpoint and costs.
 
@@ -33,6 +41,6 @@ The optional model files live in the .canopy-desk/vision-b13638 folder inside yo
 
 [Build instructions](portable/README.md) · [Packaging workflow](.github/workflows/bundle.yml)
 
-The portable Python code powers all three downloads starting in v0.3.0. The original Windows C# edition remains available in the repository and v0.2.0 release.
+The Rust library handles microphone capture, buffering, level metering and Vosk input. Python handles the desktop UI, shortcuts, model requests and packaging. The original Windows C# edition remains available in the repository and v0.2.0 release.
 
 Canopy is independent MIT-licensed software. Bundled components retain their licenses. See [notices](portable/NOTICE.txt), [Vosk models](https://alphacephei.com/vosk/models), [llama.cpp](https://github.com/ggml-org/llama.cpp) and [Qwen model](https://huggingface.co/ggml-org/Qwen3-VL-2B-Instruct-GGUF).
