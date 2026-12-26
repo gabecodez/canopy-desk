@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Commands | Canopy Desk</title>
+<meta name="description" content="Search Canopy Desk voice and text commands by phrase, category or desktop platform.">
+<link rel="canonical" href="https://gabecodez.github.io/canopy-desk/commands.html">
+<meta name="theme-color" content="#e3f3f9">
+<script src="common.js?v=1"></script>
+<link rel="icon" href="mark.svg?v=5">
+<link rel="stylesheet" href="site.css?v=13">
+<script defer src="commands.js?v=1"></script>
+</head>
+<body id="main">
+<a class="skip" href="#commands">Skip to content</a>
+<nav aria-label="Main">
+<a class="brand" href="./"><img src="mark.svg?v=5" width="38" height="38" alt="">Canopy Desk</a>
+<div class="links"><a href="./#install">Install</a><a href="commands.html" aria-current="page">Commands</a><a href="privacy.html">Privacy</a><a href="./#faq">FAQ</a></div>
+<button id="theme" type="button" hidden aria-label="Dark mode" aria-pressed="false">
+<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path class="moon" d="M21 13.4A9 9 0 0 1 10.6 3a9.1 9.1 0 1 0 10.4 10.4Z"/>
+<g class="sun"><circle cx="12" cy="12" r="4.4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/></g>
+</svg>
+</button>
+</nav>
+<main class="wrap block" id="commands">
+<h1>Commands</h1>
+<p>Type these in Command mode or say them aloud. For typing and shortcuts, switch to the target app within 1.8 seconds after sending a typed command. To try offline dictation, open a blank document in a word processor and say “type meet me by the lake”. Then try “select all” and “bold”.</p>
+<div id="command-browser" hidden>
+<div class="tools"><input id="search" type="search" placeholder="Search commands…" aria-label="Search commands">
+<select id="platform" aria-label="Filter by platform"><option>All platforms</option><option>Windows</option><option>macOS</option><option>Linux X11</option></select></div>
+<div id="categories" class="seg"></div>
+<div class="library"><div><div id="results"></div><p role="status" id="count"></p></div>
+<aside><small>Say or type</small><h2 id="phrase"></h2><p id="tip"></p><span id="availability"></span><hr><a href="./#install">Set up Canopy →</a></aside></div>
+</div>
+<details id="reference" open>
+<summary>Full list of voice commands and what they do</summary>
+<section><h2>Pointer</h2><dl>
+<dt>show grid</dt><dd>Divide your display into nine numbered areas.</dd>
+<dt>zoom five</dt><dd>With the grid open, subdivide the middle square. Use any number from one to nine.</dd>
+<dt>move two</dt><dd>Move to the top middle square of the grid without clicking.</dd>
+<dt>click two</dt><dd>Click the center of square two. Use a number from one through nine.</dd>
+<dt>move five two</dt><dd>Point without opening the grid. Use two to four numbers to narrow the target from the full display.</dd>
+<dt>mark one</dt><dd>Save the current pointer position in slot one through nine for this session.</dd>
+<dt>return one</dt><dd>Move to the saved position without clicking. The spot stays fixed even if a window moves.</dd>
+<dt>clear marks</dt><dd>Forget all nine saved positions.</dd>
+<dt>hide grid</dt><dd>Dismiss the grid without clicking.</dd>
+<dt>click</dt><dd>Click at the current pointer location.</dd>
+<dt>double click</dt><dd>Double-click at the current pointer location.</dd>
+<dt>right click</dt><dd>Open a context menu at the pointer.</dd>
+<dt>scroll down</dt><dd>Scroll down over the area under the pointer.</dd>
+<dt>scroll up</dt><dd>Scroll up over the area under the pointer.</dd>
+</dl></section>
+<section><h2>Writing</h2><dl>
+<dt>type hello world</dt><dd>Replace “hello world” with your own text. Focus a text field first.</dd>
+<dt>select all</dt><dd>Select the contents of the focused field or document.</dd>
+<dt>copy</dt><dd>Copy the current selection.</dd>
+<dt>cut</dt><dd>Cut the selection to the clipboard.</dd>
+<dt>paste</dt><dd>Insert the contents of the clipboard.</dd>
+<dt>undo</dt><dd>Undo the last edit.</dd>
+<dt>redo</dt><dd>Redo the last edit. <small>Windows only</small></dd>
+<dt>bold</dt><dd>Toggle bold formatting.</dd>
+<dt>italic</dt><dd>Toggle italics.</dd>
+<dt>underline</dt><dd>Toggle underlining.</dd>
+<dt>save</dt><dd>Save the current document.</dd>
+<dt>print</dt><dd>Open the print dialog.</dd>
+<dt>backspace</dt><dd>Delete the selection or the preceding character.</dd>
+<dt>space</dt><dd>Insert a space.</dd>
+</dl></section>
+<section><h2>Navigation</h2><dl>
+<dt>new tab</dt><dd>Open a tab in the active browser.</dd>
+<dt>new window</dt><dd>Ask the current app for a new window or document.</dd>
+<dt>address bar</dt><dd>Focus the browser address bar.</dd>
+<dt>find</dt><dd>Search in the current document or page.</dd>
+<dt>refresh</dt><dd>Reload the current page.</dd>
+<dt>back</dt><dd>Navigate back. <small>Windows only</small></dd>
+<dt>forward</dt><dd>Navigate forward. <small>Windows only</small></dd>
+<dt>next tab</dt><dd>Switch to the next tab. <small>Windows only</small></dd>
+<dt>switch window</dt><dd>Switch to the previous window. <small>Windows only</small></dd>
+<dt>enter</dt><dd>Press Return. This can submit a form.</dd>
+<dt>escape</dt><dd>Dismiss a menu or dialog.</dd>
+<dt>tab</dt><dd>Move focus to the next control.</dd>
+<dt>home</dt><dd>Send the Home key.</dd>
+<dt>end</dt><dd>Send the End key.</dd>
+<dt>left</dt><dd>Press the left arrow key.</dd>
+<dt>right</dt><dd>Press the right arrow key.</dd>
+<dt>up</dt><dd>Press the up arrow key.</dd>
+<dt>down</dt><dd>Press the down arrow key.</dd>
+</dl></section>
+<section><h2>Requests</h2><dl>
+<dt>what time is it</dt><dd>Read the local clock aloud. No model download needed.</dd>
+<dt>what day is it</dt><dd>Tell me today’s date on this device.</dd>
+<dt>what can you do</dt><dd>Hear a short introduction to Canopy.</dd>
+<dt>open LibreOffice</dt><dd>Say “open” or “launch” with the name of an installed app. The first match is selected. Check the name and location or choose another before pressing F9.</dd>
+<dt>select everything then copy it</dt><dd>Check the proposed steps before F9. Chain up to four supported shortcuts or scrolls with “then”.</dd>
+<dt>scroll down three times</dt><dd>Scroll up or down one to nine times.</dd>
+<dt>search YouTube for cooking lessons</dt><dd>Open a search in your browser after approval. Also supports Wikipedia, Google and Maps.</dd>
+<dt>find a blue umbrella on Amazon</dt><dd>Review the search terms and press F9 to open Amazon.com. Requires a browser and internet. No model is needed.</dd>
+<dt>ask why is the sky blue</dt><dd>Choose a model in Settings. F9 sends only the question. The reply cannot control the desktop.</dd>
+<dt>assist find the search box</dt><dd>Choose a vision model. Review the screen access request and each proposed step before pressing F9.</dd>
+</dl></section>
+<section><h2>Listening</h2><dl>
+<dt>stop</dt><dd>Disarm continuous listening or dismiss the grid. Press F10 during a vision task.</dd>
+<dt>cancel</dt><dd>Stop listening between commands. F10 also cancels pending work.</dd>
+</dl></section>
+</details>
+</main>
+<footer class="wrap">
+<a class="brand" href="./"><img src="mark.svg?v=5" width="32" height="32" alt="">Canopy Desk</a>
+<a href="privacy.html">Privacy policy</a>
+<a href="terms.html">Terms &amp; conditions</a>
+<a href="https://github.com/gabecodez/canopy-desk/blob/main/LICENSE">MIT license</a>
+<a href="https://github.com/gabecodez/canopy-desk">GitHub ↗</a>
+<a href="https://github.com/gabecodez/canopy-desk/issues">Report an issue ↗</a>
+<a href="#main">Back to top ↑</a>
+</footer>
+</body>
+</html>
