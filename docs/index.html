@@ -43,17 +43,17 @@
   }
   applyTheme(['light','dark'].includes(savedTheme) ? savedTheme : systemTheme.matches ? 'dark' : 'light');
 </script>
-<link rel="icon" href="mark.svg?v=4">
-<link rel="stylesheet" href="site.css?v=9">
-<script defer src="site.js?v=9"></script>
-<script type="module" src="glass.js?v=1"></script>
+<link rel="icon" href="mark.svg?v=5">
+<link rel="stylesheet" href="site.css?v=10">
+<script defer src="site.js?v=10"></script>
+<script type="module" src="glass.js?v=2"></script>
 </head>
 <body>
 <a class="skip" href="#demo">Skip to content</a>
 <header id="main">
 <video id="meadow" muted loop playsinline aria-hidden="true" disablepictureinpicture></video>
 <nav aria-label="Main">
-<a class="brand" href="./"><img src="mark.svg?v=4" width="38" height="38" alt="">Canopy Desk</a>
+<a class="brand" href="./"><img src="mark.svg?v=5" width="38" height="38" alt="">Canopy Desk</a>
 <div class="links"><a href="#install">Install</a><a href="#commands">Commands</a><a href="#privacy">Privacy</a><a href="#faq">FAQ</a></div>
 <button id="theme" type="button" hidden aria-label="Dark mode" aria-pressed="false">
 <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -69,11 +69,21 @@
 <div class="showcase">
 <div class="dialog">
 <div id="request">Find an umbrella on Amazon that is blue.</div>
-<div class="response"><img src="mark.svg?v=4" width="36" height="36" alt="Canopy"><div id="response">Open Amazon.com in your browser?</div></div>
+<div class="response"><img src="mark.svg?v=5" width="36" height="36" alt="Canopy"><div id="response">Open Amazon.com in your browser?</div></div>
 </div>
 <div class="sample">
-<div id="shopping"><img src="umbrella.svg?v=2" alt="" width="64" height="64"><span>Search for <strong>blue umbrella</strong></span><span class="approve">Approve</span></div>
+<div id="shopping"><img src="umbrella.svg?v=2" alt="" width="64" height="64"><span><span id="order-label">Search for</span> <strong>blue umbrella</strong></span><button class="approve" type="button" hidden aria-label="Approve the demo search and play the delivery animation">Approve</button><noscript><span class="approve">Approve</span></noscript></div>
 </div>
+<div id="delivery" aria-hidden="true">
+<svg viewBox="0 0 72 72" width="64" height="64">
+<path d="M5 22 36 7l31 15v33L36 69 5 55Z" fill="#ecac62" stroke="#9e522b" stroke-width="2" stroke-linejoin="round"/>
+<path d="m6 22 30 14 30-14L36 8Z" fill="#ffd594"/>
+<path d="m36 36 30-14v32L36 68Z" fill="#ce7d44"/>
+<path d="m19 15 30 15v12l8-4V26L27 12Z" fill="#fff1c5"/>
+<circle cx="20" cy="45" r="10" fill="#bdf6ad"/>
+<path d="m15 45 4 4 6-8" fill="none" stroke="#103c35" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg></div>
+<span id="order-status" role="status"></span>
 <svg id="cursor" aria-hidden="true" viewBox="0 0 52 58"><path d="M6 6 46 24 29 29 38 45 28 51 19 34 9 46Z" stroke="#113e35" stroke-width="4" stroke-linejoin="round" fill="#bdf6ad"/><path d="M14 20v3m7-1v3" stroke="#113e35" stroke-width="3" stroke-linecap="round"/></svg>
 </div>
 <div class="hero-actions">
@@ -104,11 +114,11 @@ Download</a>
 <div aria-live="polite"><strong id="listen-state">Hold F8</strong><span id="listen-help">Click to listen</span></div>
 <a href="#commands" class="keyboard" aria-label="Browse commands you can type"><svg width="21" height="16" viewBox="0 0 22 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><rect x="1" y="1" width="20" height="14" rx="3"/><path stroke-dasharray=".2 3.2" d="M4.2 5h14M4.2 8h14"/><path d="M7 11.5h8"/></svg></a>
 <span aria-hidden="true" class="more">•••</span>
-<button id="listen" disabled aria-pressed="false" aria-label="Toggle simulated listening"><img src="mark.svg" alt="" width="64" height="64"></button></div>
+<button id="listen" disabled aria-pressed="false" aria-label="Toggle simulated listening"><img src="mark.svg?v=5" alt="" width="64" height="64"></button></div>
 </div>
 </section>
 <div class="walkthrough wrap">
-<div><a class="version" href="https://github.com/gabecodez/canopy-desk/releases/tag/v0.6.1"><i></i> v0.6.1 · Release notes ↗</a>
+<div><a class="version" href="https://github.com/gabecodez/canopy-desk/releases/tag/v0.6.2"><i></i> v0.6.2 · Release notes ↗</a>
 <h2>Move and click by voice</h2>
 <p>Say “show grid” to overlay thin lines and numbers. Your windows stay visible and clickable. Say “zoom five” to divide the middle square, then “click two” to click the top center.</p>
 <p>For a shortcut, say “move five two” to point inside the center square. Save that spot with “mark one” and revisit it with “return one”. Marks last until you clear them or quit.</p>
@@ -241,7 +251,7 @@ Download</a>
 <details><summary>Does it work across multiple monitors?</summary><p>The Windows grid and vision controls target the primary screen. Use one display for the macOS and Linux preview. On X11, screen assistance can capture all monitors in the same desktop. Hide private windows on every display. Try a blank document before working in other apps.</p></details>
 <details><summary>Is Canopy free to use and modify?</summary><p>Yes. The app is released under the <a href="https://github.com/gabecodez/canopy-desk/blob/main/LICENSE">MIT license</a>. External models have their own terms. Canopy is independent and unaffiliated with OpenAI.</p></details>
 </section></main>
-<footer class="wrap"><a class="brand" href="./"><img src="mark.svg?v=4" width="32" height="32" alt="">Canopy Desk</a><a href="https://github.com/gabecodez/canopy-desk/issues">Report an issue ↗</a><a href="#main">Back to top ↑</a></footer>
+<footer class="wrap"><a class="brand" href="./"><img src="mark.svg?v=5" width="32" height="32" alt="">Canopy Desk</a><a href="https://github.com/gabecodez/canopy-desk/issues">Report an issue ↗</a><a href="#main">Back to top ↑</a></footer>
 <script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token":"36ef973e33aa4863bb3443e5e3e0b329"}'></script>
 </body></html>
 

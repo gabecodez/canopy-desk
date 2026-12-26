@@ -36,30 +36,6 @@ function updateLens(target, defs) {
   filter.firstElementChild.setAttribute('href', map.toDataURL());
   target.style.setProperty('--lens', 'url("#'+id+'")');
 
-  // The map only changes when the button changes size, never per video frame.
-  const ctx = map.getContext('2d');
-  const pixels = ctx.getImageData(0, 0, map.width, map.height);
-  const data = pixels.data;
-  for (let i=0; i<data.length; i+=4) {
-    data[i+3] = (data[i+2]-128)*1.55;
-    data[i] = data[i+1] = data[i+2] = 255;
-  }
-  ctx.putImageData(pixels, 0, 0);
-
-  // Short curved highlights follow the ends of the capsule.
-  ctx.scale(2, 2);
-  const r = height / 2;
-  ctx.lineCap = 'round';
-  for (const [x, start, length, opacity] of [
-    [r, 3.81, 0.73, 0.91], [r, 3.49, 0.055, 0.76], [width-r, 0.58, 0.58, 0.58]
-  ]) {
-    ctx.beginPath();
-    ctx.arc(x, r, r*0.79, start, start+length);
-    ctx.strokeStyle = 'rgba(255,255,255,'+opacity+')';
-    ctx.lineWidth = Math.max(1.6, r*0.112);
-    ctx.stroke();
-  }
-  target.style.setProperty('--reflection', 'url("'+map.toDataURL()+'")');
 }
 
 function springButton(button) {
@@ -94,6 +70,23 @@ if ('ResizeObserver' in window) {
   document.querySelectorAll('.pill, #play, #theme, .approve').forEach((el, i) => {
     el.dataset.lens = i;
     observer.observe(el);
-    if (!el.matches('.approve')) springButton(el);
+    if(el.matches('a,button')) springButton(el);
+    el.addEventListener('pointermove', e=>{
+      const rect=el.getBoundingClientRect();
+      el.style.setProperty('--light', (100*(e.clientX-rect.x)/rect.width)+'%');
+    });
   });
 }
+
+
+// Leave the SVG lens in place for still posters and low-power devices.
+const video=document.querySelector('#meadow');
+const group=document.querySelector('.hero-actions');
+const contrast=matchMedia('(prefers-reduced-transparency:reduce),(prefers-contrast:more),(forced-colors:active)');
+function startWater(){
+  if(contrast.matches || video.paused) return;
+  video.removeEventListener('playing',startWater);
+  import('./water.js?v=1').then(({water})=>water(group,video)).catch(error=>{group.classList.remove('water');console.warn('Water surface unavailable', error.message)});
+}
+video.addEventListener('playing',startWater);
+startWater();

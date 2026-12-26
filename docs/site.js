@@ -273,3 +273,84 @@ document.addEventListener('click',event=>{
   ],{duration:420,easing:'ease-out'});
   springs.set(control,bounce);
 });
+
+// A self-contained animation. The demonstration has no shopping API.
+const approve=$('button.approve');
+const umbrella=$('#shopping img');
+const parcel=$('#delivery');
+const cursor=$('#cursor');
+const statusLine=$('#order-status');
+let deliveryTimer;
+let effects=[];
+function resetDelivery(){
+  clearTimeout(deliveryTimer);
+  effects.forEach(effect=>effect.cancel());
+  effects=[];
+  cover.querySelectorAll('.confetti').forEach(piece=>piece.remove());
+  cover.classList.remove('delivered');
+  approve.removeAttribute('aria-disabled');
+  approve.textContent='Approve';
+  $('#order-label').textContent='Search for';
+  statusLine.textContent='';
+}
+function celebrate(){
+  resetDelivery();
+  cover.classList.remove('playing');
+  approve.setAttribute('aria-disabled','true');
+  approve.textContent='Done!';
+  $('#order-label').textContent='Packed';
+  statusLine.textContent='Your blue umbrella is packed in the demo. No order was placed.';
+  cover.classList.add('delivered');
+  if(!motion.matches && !paused && typeof cursor.animate==='function'){
+    const run=(el,frames,duration,delay=0)=>{
+      effects.push(el.animate(frames,{duration,delay,fill:'both',easing:'ease-in-out'}));
+    };
+    const card=cover.getBoundingClientRect();
+    const box=parcel.getBoundingClientRect();
+    const start=cursor.getBoundingClientRect();
+    const dx=box.left+box.width*.58-start.left, dy=box.top-start.top-start.height*.6;
+    const move=(x,y,a,s=1)=>'translate('+x+'px,'+y+'px) rotate('+a+'deg) scale('+s+')';
+    run(cursor,[
+      {offset:0,transform:'none'},
+      {offset:.07,transform:move(-9,-9,-10,.76)},
+      {offset:.26,transform:move(dx*.55,dy+2,-24)},
+      {offset:.38,transform:move(dx,dy,4)},
+      {offset:.44,transform:move(dx+2,dy+9,12,.78)},
+      {offset:.55,transform:move(dx+3,dy-15,-19,1.18)},
+      {offset:.63,transform:move(dx+5,dy,14)},
+      {offset:.72,transform:move(dx+14,dy-14,-12,1.06)},
+      {offset:1,transform:'none'}
+    ],2100);
+    run(umbrella,[
+      {opacity:1,transform:'none'},
+      {opacity:1,transform:move(0,-10,16,1.05)},
+      {opacity:0,transform:move(0,11,-18,.15)}
+    ],550,350);
+    run(parcel,[
+      {opacity:0,transform:move(0,8,-8,.15)},
+      {opacity:1,transform:move(0,-8,6,1.12)},
+      {opacity:1,transform:move(0,2,-3,.96)},
+      {opacity:1,transform:'none'}
+    ],510,735);
+    const colors=['#ff996b','#3990fc','#18b68c','#fdc34f','#b494ff','#73dfb2'];
+    for(let i=0;i<32;i++){
+      const piece=document.createElement('span');
+      piece.className='confetti';
+      const x=box.left-card.left+box.width/2,y=box.top-card.top+14;
+      const vx=(Math.random()-.32)*Math.min(340,card.width*.78);
+      const height=45+Math.random()*110;
+      Object.assign(piece.style,{left:x+'px',top:y+'px',background:colors[i%colors.length]});
+      cover.append(piece);
+      const frames=Array.from({length:12},(_,j)=>{
+        const t=j/11;
+        return {transform:move(vx*t,height*(3.6*t*t-3.8*t),i*18+400*t),opacity:Math.min(1,(1-t)*3)};
+      });
+      run(piece,frames,950+Math.random()*450,870+Math.random()*120);
+    }
+  }
+  deliveryTimer=setTimeout(resetDelivery,3800);
+}
+approve.hidden=false;
+approve.onclick=()=>{if(!approve.hasAttribute('aria-disabled')) celebrate()};
+play.addEventListener('click',resetDelivery);
+motion.addEventListener('change',resetDelivery);
