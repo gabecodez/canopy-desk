@@ -138,20 +138,42 @@ $('#systems').hidden=false;
 all('#systems button')[Math.max(0,recommended)].click();
 if(recommended>=0){
   const download=all('#instructions .pill')[recommended];
-  $('#primary').textContent=download.textContent;
+  $('#primary').title='Download for '+download.textContent.split(' · ')[0];
   $('#primary').href=download.href;
 }
 
-// Illustrations only. These examples never open a browser, listen, or send data.
-const scenes = [
- ['Find an umbrella on Amazon that is blue.', 'Open Amazon.com in your browser?', ''],
- ['Why does rain smell good?', 'That smell is called petrichor. Rain releases earthy scents from soil.', 'Optional Qwen download · F9 sends text only'],
- ['Move five two', 'Point at the top middle of square five without clicking.', 'grid']
-];
+// Use the last known public count if GitHub is unavailable or rate limited.
+const starCount = $('#stars');
+function showStars(count){
+  starCount.textContent=count.toLocaleString('en-US',{notation:'compact',maximumFractionDigits:1});
+  starCount.title=count.toLocaleString();
+  $('#github').setAttribute('aria-label','Canopy Desk on GitHub, '+starCount.title+(count===1?' star':' stars'));
+}
+async function refreshStars(){
+  const key='canopy-stars';
+  showStars(Number(starCount.textContent));
+  try {
+    const saved=JSON.parse(localStorage.getItem(key));
+    if(Number.isSafeInteger(saved?.count) && saved.count>=0){
+      showStars(saved.count);
+      if(Date.now()-saved.time<3600000) return;
+    }
+  } catch {}
+  try {
+    const res=await fetch('https://api.github.com/repos/gabecodez/canopy-desk',{credentials:'omit',referrerPolicy:'no-referrer'});
+    if(!res.ok) return;
+    const {stargazers_count:count}=await res.json();
+    if(!Number.isSafeInteger(count) || count<0) return;
+    showStars(count);
+    localStorage.setItem(key,JSON.stringify({count,time:Date.now()}));
+  } catch {}
+}
+refreshStars();
+
 const cover = $('.showcase');
 const play = $('#play');
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
-let scene = 0, timer, paused = motion.matches;
+let paused = motion.matches;
 const theme = $('#theme');
 const meadow = $('#meadow');
 const saveData = navigator.connection?.saveData;
@@ -202,62 +224,28 @@ systemTheme.addEventListener('change',event=>{
   if(!savedTheme) showTheme(event.matches?'dark':'light');
 });
 showTheme(document.documentElement.dataset.theme);
-function schedule(){
-  clearTimeout(timer);
-  if(!paused && !document.hidden) timer=setTimeout(()=>showScene((scene+1)%scenes.length),7200);
-}
-function showScene(index){
-  scene=index;
-  const [request,response,example]=scenes[index];
-  cover.classList.remove('playing');
-  cover.dataset.scene=String(index);
-  select('.scenes',index);
-  $('#request').textContent=request;
-  const line=$('#response');
-  line.replaceChildren();
-  response.split(' ').forEach((word,i)=>{
-    const span=document.createElement('span');
-    span.textContent=word;
-    span.style.setProperty('--i',i+3);
-    line.append(span,' ');
-  });
-  $('#shopping').hidden=index!==0;
-  const sample=$('#example');
-  sample.hidden=index===0;
-  sample.replaceChildren();
-  if(example==='grid'){
-    for(let i=1;i<=9;i++){
-      const tile=document.createElement('b');
-      if(i===5){
-        tile.setAttribute('aria-label','Square five, then square two');
-        for(let j=1;j<=9;j++) tile.append(document.createElement('span'));
-      }else tile.textContent=i;
-      sample.append(tile);
-    }
-  }else sample.textContent=example;
-  void cover.offsetWidth;
-  if(!paused) cover.classList.add('playing');
-  schedule();
-}
-function pause(value){
-  paused=value;
-  play.classList.toggle('paused',value);
-  updateMeadow();
-  play.setAttribute('aria-label',value?'Play demonstration':'Pause demonstration');
-  if(value) cover.classList.remove('playing');
-  schedule();
-}
-$('.scene-controls').hidden=false;
-play.onclick=()=>pause(!paused);
-choices('.scenes',i=>{
-  pause(true);
-  showScene(i);
-  $('#narration').textContent=scenes[i].slice(0,2).join('. ');
+// Animate the single example once. The controls below it stay available.
+const line=$('#response');
+const words=line.textContent.split(' ');
+line.replaceChildren();
+words.forEach((word,i)=>{
+  const span=document.createElement('span');
+  span.textContent=word;
+  span.style.setProperty('--i',i+3);
+  line.append(span,' ');
 });
-motion.addEventListener('change',()=>pause(motion.matches));
-document.addEventListener('visibilitychange',()=>{schedule();updateMeadow()});
-showScene(0);
-pause(paused);
+if(!motion.matches) cover.classList.add('playing');
+function updatePlayback(){
+  play.hidden=motion.matches || Boolean(saveData);
+  play.classList.toggle('paused',paused);
+  play.setAttribute('aria-label',paused?'Play animation':'Pause animation');
+  if(paused) cover.classList.remove('playing');
+  updateMeadow();
+}
+play.onclick=()=>{paused=!paused;updatePlayback()};
+motion.addEventListener('change',()=>{paused=motion.matches;updatePlayback()});
+document.addEventListener('visibilitychange',updateMeadow);
+updatePlayback();
 
 const listen=$('#listen');
 listen.disabled=false;
@@ -269,16 +257,8 @@ listen.onclick=()=>{
   $('#listen-help').textContent=on?'Click to stop':'Click to listen';
 };
 
-// Specular highlights stay on the rim, leaving the text clear.
-const controls='.pill, .scenes button, .seg button, #theme, #play, .next, #listen, #results button, #reset';
+const controls='.seg button, .next, #listen, #results button, #reset';
 const springs=new WeakMap();
-document.addEventListener('pointermove',event=>{
-  if(motion.matches || event.pointerType!=='mouse') return;
-  const control=event.target.closest(controls);
-  if(!control) return;
-  const rect=control.getBoundingClientRect();
-  control.style.setProperty('--glint', (10+80*(event.clientX-rect.left)/rect.width)+'%');
-},{passive:true});
 document.addEventListener('click',event=>{
   if(!event.isTrusted || motion.matches) return;
   const control=event.target.closest(controls);
