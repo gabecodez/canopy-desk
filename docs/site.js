@@ -257,23 +257,6 @@ listen.onclick=()=>{
   $('#listen-help').textContent=on?'Click to stop':'Click to listen';
 };
 
-const controls='.seg button, .next, #listen, #results button, #reset';
-const springs=new WeakMap();
-document.addEventListener('click',event=>{
-  if(!event.isTrusted || motion.matches) return;
-  const control=event.target.closest(controls);
-  if(!control?.animate) return;
-  springs.get(control)?.cancel();
-  const bounce=control.animate([
-    {scale:'1.035 .92'},
-    {scale:'.97 1.065',offset:.30},
-    {scale:'1.016 .98',offset:.56},
-    {scale:'.995 1.009',offset:.78},
-    {scale:'1'}
-  ],{duration:420,easing:'ease-out'});
-  springs.set(control,bounce);
-});
-
 // A self-contained animation. The demonstration has no shopping API.
 const approve=$('button.approve');
 const umbrella=$('#shopping img');
