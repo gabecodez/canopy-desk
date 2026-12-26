@@ -591,33 +591,54 @@ pub fn synthesize(text: &str) -> Result<(u32, Vec<i16>)> {
     }
     #[cfg(windows)]
     {
-        use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
-        use windows::{
-            core::HSTRING, Media::SpeechSynthesis::SpeechSynthesizer, Storage::Streams::DataReader,
-        };
-        struct Apartment;
-        impl Drop for Apartment {
-            fn drop(&mut self) {
-                unsafe {
-                    RoUninitialize();
+        // SAPI can render directly to a file on machines with no sound card.
+        // Use a fresh COM apartment, independent of PortAudio's initialization.
+        let output = file.clone();
+        thread::spawn(move || -> Result<()> {
+            use windows::{
+                core::BSTR,
+                Win32::{
+                    Foundation::VARIANT_FALSE,
+                    Media::Speech::{
+                        ISpeechFileStream, ISpeechVoice, SAFT22kHz16BitMono, SSFMCreateForWrite,
+                        SVSFIsNotXML, SpFileStream, SpVoice,
+                    },
+                    System::Com::{
+                        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+                        COINIT_MULTITHREADED,
+                    },
+                },
+            };
+            struct Apartment;
+            impl Drop for Apartment {
+                fn drop(&mut self) {
+                    unsafe {
+                        CoUninitialize();
+                    }
                 }
             }
-        }
-        unsafe {
-            RoInitialize(RO_INIT_MULTITHREADED)?;
-        }
-        let _apartment = Apartment;
-        let synth = SpeechSynthesizer::new()?;
-        let stream = synth
-            .SynthesizeTextToStreamAsync(&HSTRING::from(text))?
-            .get()?;
-        let n = stream.Size()? as u32;
-        let input = stream.GetInputStreamAt(0)?;
-        let reader = DataReader::CreateDataReader(&input)?;
-        reader.LoadAsync(n)?.get()?;
-        let mut bytes = vec![0; n as usize];
-        reader.ReadBytes(&mut bytes)?;
-        std::fs::write(&file, bytes)?;
+            unsafe {
+                CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+                let _apartment = Apartment;
+                let stream: ISpeechFileStream =
+                    CoCreateInstance(&SpFileStream, None, CLSCTX_INPROC_SERVER)?;
+                stream.Format()?.SetType(SAFT22kHz16BitMono)?;
+                stream.Open(
+                    &BSTR::from(output.to_string_lossy().as_ref()),
+                    SSFMCreateForWrite,
+                    VARIANT_FALSE,
+                )?;
+                let voice: ISpeechVoice = CoCreateInstance(&SpVoice, None, CLSCTX_INPROC_SERVER)?;
+                voice.SetAllowAudioOutputFormatChangesOnNextSet(VARIANT_FALSE)?;
+                voice.putref_AudioOutputStream(&stream)?;
+                voice.Speak(&BSTR::from(text.as_str()), SVSFIsNotXML)?;
+                drop(voice);
+                stream.Close()?;
+            }
+            Ok(())
+        })
+        .join()
+        .map_err(|_| anyhow!("Speech worker stopped"))??;
     }
     let mut wav = hound::WavReader::open(file)?;
     ensure!(

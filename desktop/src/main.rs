@@ -825,6 +825,18 @@ impl Drop for Desk {
 }
 
 fn main() -> Result<()> {
+    let result = run();
+    #[cfg(windows)]
+    if let Err(ref error) = result {
+        // The Windows GUI subsystem has no console for build diagnostics.
+        if std::env::args().skip(1).eq(["--verify", "--ci"]) {
+            let _ = std::fs::write("verification-error.txt", format!("{error:#}"));
+        }
+    }
+    result
+}
+
+fn run() -> Result<()> {
     let arg = std::env::args().nth(1).unwrap_or_default();
     if arg == "--verify" {
         let _backend = audio::Backend::load(&audio::resources())?;

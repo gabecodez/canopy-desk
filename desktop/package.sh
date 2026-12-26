@@ -55,7 +55,7 @@ case "$RUNNER_OS" in
         test -s "$out/libvosk.dll"
         test -s "$out/libportaudio64bit.dll"
         cp target/release/canopy-desk.exe "$out/Canopy.exe"
-        (cd "$out" && powershell.exe -NoProfile -Command '$p = Start-Process -FilePath .\Canopy.exe -ArgumentList "--verify" -Wait -PassThru; exit $p.ExitCode')
+        (cd "$out" && powershell.exe -NoProfile -Command '$p = Start-Process -FilePath .\Canopy.exe -ArgumentList "--verify","--ci" -Wait -PassThru; if (Test-Path verification-error.txt) { Get-Content verification-error.txt }; exit $p.ExitCode')
         (cd "$stage" && 7z a -tzip ../Canopy-Windows-x64.zip Canopy)
         ;;
     macOS)
