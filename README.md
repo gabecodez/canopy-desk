@@ -31,7 +31,7 @@ Open **Settings → Talk button** to choose a function key, right modifier or su
 
 ## Local requests
 
-- **What time is it**, **what day is it** and **what can you do** work offline out of the box. The sprout speaks replies with a local voice. Turn off **Read replies aloud** for private or quiet use. F10 interrupts playback.
+- **What time is it**, **what day is it** and **what can you do** work offline out of the box. The pointer character speaks replies with a local voice. Turn off **Read replies aloud** for private or quiet use. F10 interrupts playback.
 - **Open LibreOffice**, **launch Firefox** or say **open** followed by another installed app’s name. Canopy matches shortcuts in the Windows Start menu, macOS applications and Linux desktop entries. Linux uses the system gio command. The first result is selected. Check its name and path, choose another if needed and press **F9**. Canopy never treats an app name as a shell command.
 - **Select everything then copy it** proposes a sequence. Review all steps and the target before F9. Chains support up to four editing, navigation or scrolling actions. A phrase beginning with **type** stays literal.
 - **Scroll down three times** accepts counts from one to nine.

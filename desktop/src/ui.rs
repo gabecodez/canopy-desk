@@ -92,7 +92,14 @@ fn cut(s: &str, n: usize) -> String {
     }
     short
 }
-fn sprout(ui: &mut Ui, rect: Rect, active: bool, speaking: bool, level: f32, motion: bool) -> bool {
+fn pointer_friend(
+    ui: &mut Ui,
+    rect: Rect,
+    active: bool,
+    speaking: bool,
+    level: f32,
+    motion: bool,
+) -> bool {
     let button = ui.interact(rect, ui.id().with("listen"), Sense::click());
     let t = ui.input(|i| i.time as f32);
     let hover = button.hovered();
@@ -119,55 +126,39 @@ fn sprout(ui: &mut Ui, rect: Rect, active: bool, speaking: bool, level: f32, mot
     } else {
         0.
     };
-    let c = center + vec2(0., bob + 3.);
-    let cap = if active {
+    // Use the same seven points as the website cursor. Draw the head
+    // and tail separately because the complete silhouette is concave.
+    let at = |x: f32, y: f32| center + vec2((x - 26.) * 0.84, (y - 28.) * 0.84 + bob);
+    let fill = if active {
         Color::from_rgb(255, 214, 135)
     } else {
-        MINT
+        Color::from_rgb(189, 246, 173)
     };
-    p.line_segment([c, c + vec2(0., 11.)], (5., cap));
-    p.circle_filled(c + vec2(0., 11.), 2.5, cap);
-    let arc = |angle: f32| c + vec2(-angle.cos(), -angle.sin()) * 19.;
-    let points = (0..=36)
-        .map(|i| arc(i as f32 * std::f32::consts::PI / 36.))
-        .collect::<Vec<_>>();
-    p.add(egui::Shape::convex_polygon(points, cap, Stroke::NONE));
-    let mut side = (0..=10).map(|i| arc(i as f32 * 0.09)).collect::<Vec<_>>();
-    side.push(c + vec2(-6., 0.));
-    p.add(egui::Shape::convex_polygon(
-        side,
-        if active {
-            Color::from_rgb(255, 184, 100)
-        } else {
-            Color::from_rgb(100, 215, 158)
-        },
-        Stroke::NONE,
-    ));
-    for x in [-7., 7.] {
-        let a = c + vec2(x, -10.);
+    let head = vec![
+        at(6., 6.),
+        at(46., 24.),
+        at(29., 29.),
+        at(19., 34.),
+        at(9., 46.),
+    ];
+    let tail = vec![at(28., 27.), at(38., 45.), at(28., 51.), at(18., 32.)];
+    for shape in [head, tail] {
+        p.add(egui::Shape::convex_polygon(shape, fill, (1.2, fill)));
+    }
+    for (x, y) in [(14., 21.5), (21., 23.5)] {
+        let eye = at(x, y);
         if motion && t % 4.3 < 0.12 {
-            p.line_segment([a - vec2(1., 0.), a + vec2(1., 0.)], (1.6, INK));
+            p.line_segment([eye - vec2(1., 0.), eye + vec2(1., 0.)], (1.6, INK));
         } else {
-            p.rect_filled(Rect::from_center_size(a, vec2(2.7, 4.7)), 2, INK);
+            p.rect_filled(Rect::from_center_size(eye, vec2(2.6, 5.)), 2, INK);
         }
-        p.circle_filled(c + vec2(x * 1.38, -5.), 1.8, Color::from_rgb(249, 157, 133));
     }
     if speaking {
         p.rect_filled(
-            Rect::from_center_size(c + vec2(0., -5.), vec2(6., 2. + level * 5.)),
-            3,
+            Rect::from_center_size(at(17., 29.), vec2(4., 1.8 + level * 3.)),
+            2,
             INK,
         );
-    } else {
-        p.add(egui::Shape::line(
-            vec![
-                c + vec2(-3., -6.),
-                c + vec2(-1., -4.4),
-                c + vec2(1., -4.4),
-                c + vec2(3., -6.),
-            ],
-            (1.6, INK),
-        ));
     }
     button
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -434,7 +425,7 @@ impl Desk {
                 self.persist();
             }
         }
-        if sprout(ui, face, active, self.speaking, level, self.motion()) {
+        if pointer_friend(ui, face, active, self.speaking, level, self.motion()) {
             if self.pending.is_some() {
                 self.stop();
             } else {
@@ -584,7 +575,7 @@ impl Desk {
                     if ui.selectable_label(selected,name).clicked(){self.stop();self.prefs["activation"]=json!(value);change=true;}
                 }
             });
-            ui.label(RichText::new("Click the sprout to keep listening. Nearby speech can trigger actions. F10 stops.").small().color(DIM));
+            ui.label(RichText::new("Click the pointer character to keep listening. Nearby speech can trigger actions. F10 stops.").small().color(DIM));
             for (key,name,default) in [("pointer","Pointer commands only",false),("motion","Smooth pointer and animations",true),("read_aloud","Read replies aloud",true)]{
                 let mut flag=self.prefs[key].as_bool().unwrap_or(default);
                 if ui.checkbox(&mut flag,name).changed(){
