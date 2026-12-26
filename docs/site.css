@@ -221,12 +221,13 @@ header::after{content:"";z-index:-1;background:linear-gradient(#e5f8ffa8,#fff7d7
 @media(max-width:850px){.companion{grid-template-columns:1fr;padding:36px 0}.buddy-demo{padding:52px 12px}.widget{font-size:15px}}
 
 
+@property --light{syntax:"<percentage>";initial-value:32%;inherits:true}
 /* A clear tint works on its own when SVG backdrop refraction is unavailable. */
 :is(.pill,#theme,#play,#shopping .approve){
 
   background:
-    radial-gradient(ellipse 73% 37% at 50% 101%,#cdfff499,transparent),
-    radial-gradient(ellipse 82% 56% at 45% 0%,#fff6,transparent 83%),
+    radial-gradient(ellipse 73% 36% at 50% 101%,#adfff4d9,transparent),
+    radial-gradient(ellipse 82% 54% at 45% 0%,#ffffff99,transparent 83%),
     var(--tint,#ffffff26);
   border-radius:999px;
   backdrop-filter:var(--lens,none);
@@ -239,8 +240,10 @@ header::after{content:"";z-index:-1;background:linear-gradient(#e5f8ffa8,#fff7d7
 [data-lens]::after{
   content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;
   background:
-    radial-gradient(ellipse 37% 16% at var(--light,30%) 2%,#ffffffb8,transparent),
-    radial-gradient(ellipse 42% 13% at calc(100% - var(--light,30%)) 98%,#d3ffff97,transparent);
+    radial-gradient(ellipse 25% 7% at var(--light,32%) 9%,#fffffff5,transparent),
+    radial-gradient(ellipse 49% 24% at var(--light,32%) 2%,#ffffffad,transparent),
+    radial-gradient(ellipse 35% 11% at calc(100% - var(--light,32%)) 94%,#ebffffc9,transparent);
+  transition:--light .35s ease;
 }
 .pill{--tint:#064d42e6;color:white}
 #primary,#shopping .approve{--tint:#aafdb8c9;color:#092f28}

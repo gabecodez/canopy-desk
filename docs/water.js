@@ -33,19 +33,30 @@ void main(){
   offset+=toPoint/max(length(toPoint),1.)*(pulse*9.+touch*4.*bell(length(toPoint),38.));
   vec2 sampleAt=(origin+uv*size+offset)/fieldSize;
   vec3 grass=texture2D(field,sampleAt).rgb;
-  vec3 tint=mix(vec3(.012,.096,.12),vec3(.62,1.,.76),primary);
-  vec3 c=mix(grass,tint,mix(.69,.74,primary)-rim*.29);
+  vec3 tint=mix(vec3(.012,.096,.12),vec3(.52,1.,.76),primary);
+  vec3 c=mix(grass,tint,mix(.68,.71,primary)-rim*.31);
   // Moving sky reflections and caustics along the curved water surface.
   vec2 light=normalize(vec2(.63*sin(time*.8+primary*2.)-.36,-1.)+touch*vec2((pointer.x/size.x-.5)*2.,.32));
   float facing=dot(normal,light);
   float drift=.5+.5*cos(p.x*.044-time*1.7+flow*.3);
   float gleam=pow(max(0.,facing),7.)*(.38+drift*.62);
   float bounce=pow(max(0.,-facing),6.)*(1.-drift*.75);
-  c*=1.-.15*bell(inset,6.);
-  c+=vec3(.64,.96,1.)*(.14*bounce+.06*gleam)*bell(inset,r*.38);
-  float highlight=bell(inset-1.15-.44*flow,1.05)*(.16+.88*gleam+.65*bounce);
-  highlight+=bell(inset-3.8-flow*.84,1.6)*(.33*gleam+.28*bounce);
-  highlight+=.11*pulse+max(0.,map.b-.502)*.25+.16*bell(length(toPoint),29.)*touch;
+  // A broad moving softbox over the top shoulder, a narrower reflected
+  // streak below, and a pool of concentrated light under the pointer.
+  float sunX=mix(size.x*(.44+.31*sin(time*.95+primary)),pointer.x, touch);
+  float spot=bell(uv.x*size.x-sunX,size.x*.19);
+  float under=bell(uv.x*size.x-(size.x-sunX),size.x*.25);
+  float upper=smoothstep(-.18,.35,-normal.y);
+  float edge=bell(inset-1.25-.27*flow,1.22);
+  float crest=bell(inset-r*(.15+.027*flow),r*.095);
+  float caustic=bell(inset-r*(.19+.042*flow),r*.155);
+  c*=1.-.19*bell(inset-4.,5.);
+  c+=vec3(.48,.91,1.)*(.18+.32*under+.15*bounce)*caustic*(1.-upper);
+  float highlight=edge*(.37+.94*gleam+.73*bounce);
+  highlight+=upper*(crest*(.14+.65*spot+.23*gleam)+.19*bell(inset,r*.44));
+  highlight+=(1.-upper)*bell(inset-3.-.74*flow,1.22)*(.16+.50*under);
+  highlight+=.18*pulse+max(0.,map.b-.502)*.49;
+  highlight+=.44*bell(length(toPoint),31.)*touch*(.15+.85*rim);
   c=mix(c,vec3(1.),clamp(highlight,0.,.95));
   gl_FragColor=vec4(c,smoothstep(0.,.8,inset));
 }`;
