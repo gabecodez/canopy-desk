@@ -4,7 +4,7 @@ import json
 import sys
 import re
 import urllib.request
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlencode
 
 SHORTCUTS = dict(zip("copy cut paste undo save find refresh".split(), "cxvz sfr".replace(" ", "")))
 SHORTCUTS.update({"select all":"a", "new tab":"t", "address bar":"l", "bold":"b",
@@ -24,6 +24,16 @@ def parse(text):
     s = text.lower().rstrip(".!?")
     if s.startswith("type "):
         return validate({"action":"type", "value":text[5:]})
+    if s.startswith("ask "):
+        return question(text[4:])
+    # Fixed destination and an encoded query only. Never interpret a spoken URL.
+    shop = re.fullmatch(r"(?:please )?(?:find|search for|look for) (.+?) (?:on|at) amazon(?:\.com)?(?: (.+))?",s)
+    if shop:
+        item = re.sub(r"^(?:a|an|the) ","",shop[1])
+        modifier = re.sub(r"^(?:that is|that's|which is|that are|in) ","",shop[2] or "")
+        query = (modifier+" "+item).strip()
+        if query and query.isprintable() and len(query)<=250:
+            return {"action":"search", "value":query}
     if s.startswith("assist "):
         return {"action":"assist", "value":text[7:]}
     if s in ("show grid", "hide grid", "stop", "cancel") or s in POINTER[:-1] + SCROLL:
@@ -38,7 +48,19 @@ def parse(text):
     match = re.fullmatch(r"(zoom|move|click) (\w+)", s)
     if match:
         return {"action":match[1], "cell":number(match[2])}
+    if s.startswith(("what ","why ","when ","how ","who ","where ","which ","can you ","could you ","explain ","tell me ","find ")):
+        return question(text)
     return validate({"action":"key", "value":s.removeprefix("press ")})
+
+
+def question(text):
+    if not text.isprintable() or not 1<=len(text)<=2000:
+        raise ValueError("Ask a single question of up to 2,000 characters.")
+    return {"action":"ask","value":text}
+
+
+def amazon_url(query):
+    return "https://www.amazon.com/s?"+urlencode({"k":query})
 
 
 def number(word):
@@ -107,6 +129,17 @@ Use done to report success or a blocker."""
         {"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"+data}}]}]}
     if model=="canopy":
         body.update(response_format={"type":"json_object"},temperature=0,max_tokens=320)
+    return validate(json.loads(completion(url,token,body)))
+
+
+def answer(url,model,token,question):
+    body = {"model":model,"messages":[
+        {"role":"system","content":"Answer concisely in plain text. You have no tools, live web results or screen access. Never claim to have acted."},
+        {"role":"user","content":question}],"max_tokens":512}
+    return completion(url,token,body)
+
+
+def completion(url,token,body):
     headers = {"Content-Type":"application/json"}
     if token:
         headers["Authorization"] = "Bearer "+token
@@ -114,7 +147,6 @@ Use done to report success or a blocker."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
     with opener.open(req,timeout=180) as response:
         raw = json.loads(response.read(2000000))["choices"][0]["message"]["content"]
-    return validate(json.loads(raw))
-
-
-
+    if not isinstance(raw,str) or not raw.strip():
+        raise ValueError("Model returned an empty reply.")
+    return raw.strip()

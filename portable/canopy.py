@@ -5,12 +5,13 @@ import queue
 import sys
 import threading
 import speech_engine
+import webbrowser
 from panel import Panel
 import tkinter as tk
 from tkinter import filedialog, ttk
 from pathlib import Path
 
-from core import parse, destination, cell, address, plan, SHORTCUTS, POINTER, SCROLL, WINDOWS
+from core import answer, amazon_url, parse, destination, cell, address, plan, SHORTCUTS, POINTER, SCROLL, WINDOWS
 
 BUNDLED = Path(__file__).resolve().parent / "speech"
 CONFIG = Path.home()/".canopy-desk.json"
@@ -39,6 +40,7 @@ class Desk(Panel):
         self.events = queue.Queue()
         self.serial = 0
         self.stage = "idle"
+        self.reply_id = 0
         self.pending = self.grid = self.engine = None
         self.repeat = tk.BooleanVar()
         self.screen = (0,0,root.winfo_screenwidth(),root.winfo_screenheight())
@@ -163,16 +165,73 @@ class Desk(Panel):
             self.finish()
         self.worker(lambda:local_ai.install(progress),ready)
 
-    def local_task(self,goal):
-        if not local_ai.installed():
-            raise ValueError("Click Download local vision first.")
-        self.state("starting local vision")
+    def model_task(self,goal,chat):
+        i = self.mode.current()
+        if not i:
+            if not self.details.winfo_manager():
+                self.toggle_settings()
+            self.note("Choose a model in Settings, then ask again. On-device vision also answers questions.")
+            return
         def ready(api):
-            self.defaults()
-            self.history=[]
-            self.api=(*api,goal)
-            self.review("Process your screen on this computer for up to 12 rounds?",self.capture)
-        self.start_vision(ready)
+            if i==3:
+                self.defaults()
+            self.api = (*api,goal)
+            self.history = []
+            target = "the on-device model" if i==3 else api[0]
+            if chat:
+                self.review(f"Send only this question to {target}? No screenshot.",self.ask)
+            else:
+                self.review(f"Share screen, goal and action history with {target} for up to 12 rounds?",self.capture)
+        if i==3:
+            if not local_ai.installed():
+                raise ValueError("Click Download local vision in Settings first.")
+            self.state("starting local vision")
+            self.start_vision(ready)
+        else:
+            ready((address(self.url.get(),i==1),self.model.get(),self.token.get() if i==2 else ""))
+
+    def ask(self):
+        api = self.api
+        self.root.deiconify()
+        self.state("thinking")
+        self.note("Answering your question without a screenshot…")
+        self.worker(lambda:answer(*api),self.reply)
+
+    def reply(self,text):
+        self.root.deiconify()
+        self.finish()
+        self.note("Model reply · no action taken")
+        self.review_box.pack(fill="x",before=self.entry,pady=(0,8))
+        self.transcript.config(state="normal")
+        self.transcript.delete("1.0","end")
+        self.transcript.config(state="disabled")
+        animation = self.reply_id
+        colors = ("#749b92","#a3c8b9","#d1edda","#f7fff5")
+        def fade(tag,idx):
+            if animation!=self.reply_id:
+                return
+            self.transcript.tag_configure(tag,foreground=colors[idx])
+            if idx+1<len(colors):
+                self.root.after(48,lambda:fade(tag,idx+1))
+        stride = max(3,len(text)//60) if self.motion.get() else len(text)
+        def reveal(start):
+            if animation!=self.reply_id or not self.review_box.winfo_manager():
+                return
+            self.transcript.config(state="normal")
+            tag = f"word{start//stride}"
+            self.transcript.insert("end",text[start:start+stride],(tag,))
+            fade(tag,0 if self.motion.get() else len(colors)-1)
+            self.transcript.config(state="disabled")
+            if start+stride<len(text):
+                self.root.after(24,lambda:reveal(start+stride))
+        reveal(0)
+
+    def search(self,query):
+        def complete(opened):
+            self.root.deiconify()
+            self.finish()
+            self.note("Opened Amazon results for “"+query+"”." if opened else "Could not open your default browser.")
+        self.worker(lambda:webbrowser.open_new_tab(amazon_url(query)),complete)
 
     def choose(self):
         path = filedialog.askdirectory()
@@ -196,6 +255,7 @@ class Desk(Panel):
         self.root.after(15,self.poll)
 
     def state(self,name):
+        self.reply_id += 1
         self.stage = name
         title = name.capitalize()
         hint = "F10 cancels pending work"
@@ -320,17 +380,14 @@ class Desk(Panel):
         a = step["action"]
         if a in ("stop","cancel"):
             return self.stop()
-        if a=="assist":
-            i = self.mode.current()
-            if not i:
-                raise ValueError("Choose On-device vision, Local server or BYOK first")
+        if a in ("search","ask","assist"):
             self.repeat.set(False)
             self.ungrid()
-            if i==3:
-                return self.local_task(step["value"])
-            self.api = (address(self.url.get(),i==1),self.model.get(),self.token.get() if i==2 else "",step["value"])
-            self.history = []
-            return self.review("Share screen and goal for up to 12 rounds with "+self.api[0]+"?",self.capture)
+            if a=="search":
+                query = step["value"]
+                return self.review("Open Amazon.com in your browser? No purchase will be made.",
+                                   lambda:self.search(query),detail="Search · "+query)
+            return self.model_task(step["value"],a=="ask")
         if a in ("path","mark","return","clear marks"):
             self.ungrid()
             if a=="path":
@@ -416,7 +473,7 @@ class Desk(Panel):
             else:
                 self.keys.tap(getattr(kb.Key,"esc" if v=="escape" else v))
 
-    def review(self,text,fn):
+    def review(self,text,fn,detail=None):
         self.root.deiconify()
         self.root.attributes("-topmost",True)
         if self.details.winfo_manager():
@@ -427,7 +484,9 @@ class Desk(Panel):
         self.review_box.pack(fill="x",before=self.entry,pady=(0,8))
         self.transcript.config(state="normal")
         self.transcript.delete("1.0","end")
-        self.transcript.insert("end",text+"\n\nGoal · "+self.api[3]+"\nModel · "+self.api[1])
+        if detail is None:
+            detail = "Goal · "+self.api[3]+"\nModel · "+self.api[1]
+        self.transcript.insert("end",text+"\n\n"+detail)
         self.transcript.config(state="disabled")
         self.pending = fn
 
@@ -497,6 +556,12 @@ if __name__=="__main__":
         app.key_event(kb.Key.f9,False)
         app.key_event(kb.Key.f9,True)
         assert app.pending is not None
+        app.stop()
+        app.reply("Example text")
+        assert app.transcript.get("1.0","end").startswith("Exa")
+        app.stop()
+        app.submit("find an umbrella on amazon that is blue")
+        assert app.pending and "blue umbrella" in app.transcript.get("1.0","end")
         app.stop()
         app.submit("move five two")
         app.submit("mark one")

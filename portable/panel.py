@@ -72,7 +72,7 @@ class Panel:
         self.entry = field(root)
         self.entry.pack(fill="x",ipady=7)
         self.entry.bind("<Return>",self.typed)
-        label(root,"Type a command above · Enter gives you 2s to switch apps",9).pack(anchor="w",pady=(4,12))
+        label(root,"Type a request · Enter gives you 2s to switch apps",9).pack(anchor="w",pady=(4,12))
         controls = tk.Frame(root,bg=INK)
         controls.pack(fill="x")
         self.more = button(controls,"Settings",self.toggle_settings)
@@ -95,7 +95,7 @@ class Panel:
                        selectcolor=FIELD,activebackground=INK,activeforeground=MINT).pack(anchor="w")
         if not bundled:
             button(self.details,"Choose Vosk speech folder",self.choose).pack(fill="x")
-        label(self.details,"Screen assistance").pack(anchor="w",pady=(6,0))
+        label(self.details,"Questions & screen assistance").pack(anchor="w",pady=(6,0))
         self.mode = ttk.Combobox(self.details,state="readonly",values=[
             "Off · speech only","Local server","BYOK","On-device vision"])
         self.mode.pack(fill="x",pady=4)
@@ -104,7 +104,7 @@ class Panel:
         self.advanced = tk.Frame(self.details,bg=INK)
         self.url = field(self.advanced,"API base URL")
         self.url.pack(fill="x",ipady=3)
-        self.model = field(self.advanced,"Vision model")
+        self.model = field(self.advanced,"Model")
         self.model.pack(fill="x",ipady=3)
         self.key_row = tk.Frame(self.advanced,bg=INK)
         self.token = field(self.key_row,"API key · memory only",show="*")
