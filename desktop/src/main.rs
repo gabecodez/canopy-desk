@@ -734,6 +734,7 @@ impl Desk {
     fn request_model(&mut self) -> Result<()> {
         let engine = self.engine.clone();
         let approved = self.approved_api.clone();
+        let on_device = approved.is_none();
         let stop = self.stop.clone();
         let goal = self.goal.clone();
         let history = self.history.clone();
@@ -752,7 +753,7 @@ impl Desk {
             let screen = if visual {
                 thread::sleep(Duration::from_millis(700));
                 ensure!(!stop.load(Relaxed), "Stopped");
-                Some(model::screenshot()?)
+                Some(model::screenshot(on_device)?)
             } else {
                 None
             };

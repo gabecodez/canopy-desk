@@ -302,7 +302,19 @@ fn client(timeout: u64) -> ureq::Agent {
         .build()
 }
 
-pub fn screenshot() -> Result<String> {
+// Image tokens dominate CPU vision latency. Keep the entire desktop and
+// aspect ratio so normalized coordinates still map to the original display.
+fn preview(img: image::RgbaImage, on_device: bool) -> image::RgbImage {
+    let bound = if on_device { 768 } else { 1440 };
+    let img = image::DynamicImage::ImageRgba8(img);
+    if img.width().max(img.height()) > bound {
+        img.thumbnail(bound, bound).to_rgb8()
+    } else {
+        img.to_rgb8()
+    }
+}
+
+pub fn screenshot(on_device: bool) -> Result<String> {
     #[cfg(target_os = "linux")]
     let img = {
         use x11rb::{
@@ -337,9 +349,7 @@ pub fn screenshot() -> Result<String> {
             .context("Invalid screenshot")?
     };
     let mut buf = vec![];
-    let img = image::DynamicImage::ImageRgba8(img)
-        .thumbnail(1440, 1440)
-        .to_rgb8();
+    let img = preview(img, on_device);
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 78).encode_image(&img)?;
     Ok(STANDARD.encode(buf))
 }
@@ -363,7 +373,12 @@ pub fn request(api: &Api, goal: &str, screen: Option<String>, history: &[Value])
     if !api.token.is_empty() {
         req = req.set("Authorization", &format!("Bearer {}", api.token));
     }
-    let resp = req.send_json(body)?;
+    let resp = req.send_json(body).map_err(|err| match err {
+        ureq::Error::Transport(t) if t.to_string().contains("timed out") => {
+            anyhow!("The model timed out. Try a smaller task or use a faster local server.")
+        }
+        other => anyhow!(other),
+    })?;
     ensure!(resp.status() == 200, "Request refused or redirected");
     let data: Value = serde_json::from_reader(resp.into_reader().take(2_000_000))?;
     let raw = data["choices"][0]["message"]["content"]
@@ -398,6 +413,20 @@ fn validate(step: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_preserves_coordinates_and_never_upscales() {
+        for (size, local, expected) in [
+            ((1200, 780), true, (768, 499)),
+            ((780, 1200), true, (499, 768)),
+            ((320, 240), true, (320, 240)),
+            ((1200, 780), false, (1200, 780)),
+        ] {
+            assert_eq!(
+                preview(image::RgbaImage::new(size.0, size.1), local).dimensions(),
+                expected
+            );
+        }
+    }
     #[test]
     fn boundaries() {
         for step in [
