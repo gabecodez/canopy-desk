@@ -15,7 +15,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: rust-cache
         with:
           path: |
             ~/.cargo/registry
@@ -26,6 +27,14 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libportaudio2 libflite1 xvfb xauth libgl1-mesa-dri libx11-dev libxkbcommon-dev libxkbcommon-x11-0 libxi6 libxrandr2 libxcursor1
       - run: cargo build --release --locked
       - run: cargo test --release --locked
+      - uses: actions/cache/save@v4
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
       - run: bash package.sh
       - uses: actions/upload-artifact@v4
         with:

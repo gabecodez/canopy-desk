@@ -26,7 +26,11 @@ model=vosk-model-small-en-us-0.15
 digest=30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498
 fetch "https://alphacephei.com/vosk/models/$model.zip" "$digest" speech.zip ||
     fetch "https://huggingface.co/ambind/$model/resolve/main/${model}_c_.zip" "$digest" speech.zip
-unzip -q "$stage/speech.zip" -d "$stage"
+if [[ "$RUNNER_OS" == Windows ]]; then
+    7z x -y "-o$stage" "$stage/speech.zip"
+else
+    unzip -q "$stage/speech.zip" -d "$stage"
+fi
 mv "$stage/$model" "$out/speech"
 test -s "$out/speech/am/final.mdl"
 
@@ -46,8 +50,10 @@ case "$RUNNER_OS" in
     Windows)
         fetch "https://files.pythonhosted.org/packages/c0/4c/deb0861f7da9696f8a255f1731bb73e9412cca29c4b3888a3fcb2a930a59/vosk-0.3.45-py3-none-win_amd64.whl" 6994ddc68556c7e5730c3b6f6bad13320e3519b13ce3ed2aa25a86724e7c10ac vosk.zip
         fetch "https://files.pythonhosted.org/packages/66/c7/16123d054aef6d445176c9122bfbe73c11087589b2413cab22aff5a7839a/sounddevice-0.5.3-py3-none-win_amd64.whl" f55ad20082efc2bdec06928e974fbcae07bc6c405409ae1334cefe7d377eb687 audio.zip
-        unzip -qj "$stage/vosk.zip" 'vosk/*.dll' -d "$out"
-        unzip -qj "$stage/audio.zip" '*/libportaudio64bit.dll' -d "$out"
+        7z e -y "-o$out" "$stage/vosk.zip" 'vosk/*.dll'
+        7z e -y "-o$out" "$stage/audio.zip" '_sounddevice_data/portaudio-binaries/libportaudio64bit.dll'
+        test -s "$out/libvosk.dll"
+        test -s "$out/libportaudio64bit.dll"
         cp target/release/canopy-desk.exe "$out/Canopy.exe"
         (cd "$out" && powershell.exe -NoProfile -Command '$p = Start-Process -FilePath .\Canopy.exe -ArgumentList "--verify" -Wait -PassThru; exit $p.ExitCode')
         (cd "$stage" && 7z a -tzip ../Canopy-Windows-x64.zip Canopy)
