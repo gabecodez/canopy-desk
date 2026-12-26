@@ -5,6 +5,11 @@ import sys
 import subprocess
 import zipfile
 import PyInstaller.__main__
+from speech_engine import BUILD
+import shutil
+
+subprocess.run(["cargo","build","--release","--locked","--manifest-path","voice/Cargo.toml"],check=True)
+
 
 name = "vosk-model-small-en-us-0.15"
 archive = pathlib.Path("speech.zip")
@@ -21,10 +26,10 @@ assert pathlib.Path(name,"am","final.mdl").exists()
 
 args = ["--name","Canopy","--windowed","--noconfirm","--collect-all","vosk",
         "--collect-submodules","pynput","--add-data",name+":speech",
-        "--add-data","../LICENSE:.", "--add-data","NOTICE.txt:."]
+        "--add-data","../LICENSE:.", "--add-data","NOTICE.txt:.",
+        "--add-data","assets/canopy.png:assets", "--add-binary",str(BUILD)+":."]
 if sys.platform == "darwin":
-    args += ["--osx-bundle-identifier","com.gabecodez.canopy"]
-    import shutil
+    args += ["--icon","assets/canopy.icns","--osx-bundle-identifier","com.gabecodez.canopy"]
     subprocess.run([shutil.which("pyi-makespec"),*args[:3],*args[4:],"canopy.py"],check=True)
     path = pathlib.Path("Canopy.spec")
     path.write_text(path.read_text().replace("bundle_identifier=", "info_plist={'NSMicrophoneUsageDescription':'Canopy uses your microphone for offline voice commands.','CFBundleDisplayName':'Canopy Desk'}, bundle_identifier="))
@@ -32,5 +37,9 @@ if sys.platform == "darwin":
 else:
     if sys.platform.startswith("linux"):
         args += ["--hidden-import","pynput.keyboard._xorg","--hidden-import","pynput.mouse._xorg","--hidden-import","pynput._util.xorg","--add-binary","/usr/lib/x86_64-linux-gnu/libportaudio.so.2:."]
-    PyInstaller.__main__.run(args+["--onefile","canopy.py"])
+        PyInstaller.__main__.run(args+["--onedir","canopy.py"])
+        for file in ("assets/canopy.png","add-to-menu.sh"):
+            shutil.copy(file,"dist/Canopy")
+    else:
+        PyInstaller.__main__.run(args+["--icon","assets/canopy.ico","--onefile","canopy.py"])
 

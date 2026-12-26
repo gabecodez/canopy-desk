@@ -1,0 +1,13 @@
+[package]
+name = "canopy_voice"
+version = "0.4.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+lto = true
+strip = true
+panic = "abort"

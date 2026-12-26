@@ -4,12 +4,13 @@ import os
 import queue
 import sys
 import threading
-import time
+import speech_engine
+from panel import Panel
 import tkinter as tk
 from tkinter import filedialog, ttk
 from pathlib import Path
 
-from core import parse, cell, address, plan, SHORTCUTS, POINTER, SCROLL, WINDOWS
+from core import parse, destination, cell, address, plan, SHORTCUTS, POINTER, SCROLL, WINDOWS
 
 BUNDLED = Path(__file__).resolve().parent / "speech"
 CONFIG = Path.home()/".canopy-desk.json"
@@ -31,12 +32,10 @@ def dependencies():
     from PIL import ImageGrab
 
 
-class Desk:
+class Desk(Panel):
     def __init__(self, root):
         self.local = local_ai.Engine()
         self.root = root
-        root.title("Canopy Desk")
-        root.configure(bg="#10212a", padx=20, pady=18)
         self.events = queue.Queue()
         self.serial = 0
         self.stage = "idle"
@@ -52,80 +51,115 @@ class Desk:
         except (OSError,ValueError):
             pass
         self.path = str(BUNDLED) if BUNDLED.is_dir() else self.settings.get("speech","")
-        tk.Label(root,text="C A N O P Y    /    DESKTOP",fg="#82f5c9",bg="#10212a").pack(anchor="w")
-        self.status = tk.Label(root,text="Ready",fg="white",bg="#10212a",font=("Helvetica",17))
-        self.status.pack(anchor="w",pady=10)
-        bar = ttk.Frame(root)
-        bar.pack(fill="x")
-        for label,fn in [("F8 Listen",self.listen),("F9 Approve",self.approve),("F10 Stop",self.stop)]:
-            ttk.Button(bar,text=label,command=fn).pack(side="left",expand=True,fill="x")
-        ttk.Checkbutton(root,text="Keep listening between commands",variable=self.repeat).pack(fill="x",pady=6)
-        if BUNDLED.is_dir():
-            ttk.Label(root,text="Offline speech ready  ·  English (US)").pack(fill="x")
-        else:
-            ttk.Button(root,text="Choose unpacked Vosk speech model…",command=self.choose).pack(fill="x")
-        self.entry = self.field("Command · Enter to run after 2 seconds")
-        self.entry.bind("<Return>",self.typed)
-        self.mode = ttk.Combobox(root,state="readonly",values=["Offline","Local server","BYOK","On-device vision"])
-        self.mode.pack(fill="x",pady=6)
-        self.mode.bind("<<ComboboxSelected>>",self.defaults)
-        self.local_button = ttk.Button(root,text="On-device vision ready" if local_ai.installed() else "Download local vision (2.3 GB)",command=self.setup_local)
-        self.advanced = tk.Frame(root,bg="#10212a")
-        self.advanced.pack(fill="x")
-        self.url = self.field("API base URL")
-        self.model = self.field("Vision model")
-        self.token = self.field("API key · memory only",show="*")
-        self.url.bind("<KeyRelease>",lambda e:self.token.delete(0,"end"))
-        self.mode.current(0)
-        self.defaults()
-        self.log = tk.Text(root,width=47,height=8,wrap="word",bg="#193541",fg="white")
-        self.log.pack(fill="both",expand=True,pady=8)
-        self.note("Try your first command\n\n1. Open a blank document.\n2. Tap F8 and say “type hello”.\n3. Tap F8 again and say “select all”.\n\nPress F10 to stop.")
-        self.listener = kb.GlobalHotKeys({"<f8>":lambda:self.events.put(self.listen),
-            "<f9>":lambda:self.events.put(self.approve),"<f10>":lambda:self.events.put(self.stop)})
+        self.voice = speech_engine.load()
+        self.recording = self.guide = None
+        self.releases = {}
+        self.marks = {}
+        self.held = set()
+        self.layout(BUNDLED.is_dir())
+        self.state("idle")
+        self.listener = kb.Listener(on_press=lambda k:self.hotkey(k,True),
+                                    on_release=lambda k:self.hotkey(k,False))
         self.listener.start()
         root.protocol("WM_DELETE_WINDOW",self.close)
         self.poll()
+        if self.path:
+            self.warm_speech()
 
-    def field(self,title,**kwargs):
-        parent = getattr(self,"advanced",self.root)
-        tk.Label(parent,text=title,bg="#10212a",fg="#a9cccf").pack(anchor="w",pady=(6,0))
-        widget = ttk.Entry(parent,**kwargs)
-        widget.pack(fill="x")
-        return widget
+    def hotkey(self,key,pressed):
+        if key in (kb.Key.f8,kb.Key.f9,kb.Key.f10):
+            self.events.put(lambda:self.key_event(key,pressed))
+
+    def key_event(self,key,pressed):
+        if key in self.releases:
+            self.root.after_cancel(self.releases.pop(key))
+        if not pressed:
+            # X11 repeats can arrive as a release followed by a press.
+            self.releases[key] = self.root.after(35,lambda:self.release(key))
+        elif key not in self.held:
+            self.held.add(key)
+            if key==kb.Key.f10:
+                self.stop()
+            elif key==kb.Key.f9:
+                self.approve()
+            elif self.stage=="idle":
+                self.listen(hold=self.activation.current()==0)
+            elif self.stage=="listening" and not self.recording.hold:
+                self.stop()
+
+    def release(self,key):
+        self.releases.pop(key,None)
+        self.held.discard(key)
+        if key==kb.Key.f8 and self.recording and self.recording.hold:
+            self.recording.stop()
+            self.state("processing")
+
+    def save(self):
+        self.settings["motion"] = self.motion.get()
+        CONFIG.write_text(json.dumps(self.settings))
+
+    def change_activation(self,event=None):
+        self.stop()
+        if self.activation.current()==2:
+            self.note("Nearby speech can trigger actions. F10 stops listening.")
+
+    def warm_speech(self):
+        path = self.path
+        def warm():
+            with self.mic_lock:
+                self.load_model(path)
+        self.worker(warm,lambda _:None,daemon=False)
+
+    def load_model(self,path):
+        if not self.engine or self.engine[0]!=path:
+            self.engine = path,vosk.Model(path)
+        return self.engine[1]
 
     def defaults(self,event=None):
         i = self.mode.current()
         self.local_button.pack_forget()
+        self.advanced.pack_forget()
+        self.token.delete(0,"end")
         if i==3:
-            self.advanced.pack_forget()
-            self.token.delete(0,"end")
-            self.local_button.pack(fill="x",before=self.log)
+            self.local_button.config(text=("Unload vision" if self.local.running() else
+                "Warm up vision" if local_ai.installed() else "Download local vision (2.3 GB)"))
+            self.local_button.pack(fill="x")
             return
         if i:
-            self.advanced.pack(fill="x",before=self.log)
-        else:
-            self.advanced.pack_forget()
+            self.advanced.pack(fill="x")
+        if i==1:
+            self.key_row.pack_forget()
+        elif i==2:
+            self.key_row.pack(fill="x")
         for box,value in [(self.url,["","http://127.0.0.1:11434/v1","https://api.openai.com/v1"][i]),
                           (self.model,["","gemma3:4b","gpt-4.1-mini"][i]),(self.token,"")]:
             box.delete(0,"end")
             box.insert(0,value)
 
+    def start_vision(self,ready):
+        serial = self.serial
+        self.worker(lambda:self.local.start(lambda:serial!=self.serial),ready)
+
     def setup_local(self):
         if self.stage!="idle":
             return
+        if self.local.running():
+            self.state("unloading")
+            self.worker(self.local.close,lambda _:(self.finish(),self.defaults(),self.note("Vision unloaded.")))
+            return
         if local_ai.installed():
-            self.note("On-device vision installed. Say assist followed by a goal.")
+            self.state("warming up")
+            self.start_vision(lambda _:(self.finish(),self.defaults(),self.note("Vision ready. Say “assist” followed by a goal.")))
             return
         self.state("downloading")
         serial = self.serial
         def progress(msg):
             if serial!=self.serial:
                 raise InterruptedError()
-            self.events.put(lambda:self.state(msg) if serial==self.serial else None)
+            self.events.put(lambda:self.note(msg) if serial==self.serial else None)
         def ready(_):
-            self.local_button.config(text="On-device vision ready")
-            self.note("Ready. Focus another app, tap F8 and say assist followed by a goal.")
+            self.defaults()
+            self.note("Installed. Say “assist” followed by a goal.")
             self.finish()
         self.worker(lambda:local_ai.install(progress),ready)
 
@@ -134,21 +168,24 @@ class Desk:
             raise ValueError("Click Download local vision first.")
         self.state("starting local vision")
         def ready(api):
+            self.defaults()
             self.history=[]
             self.api=(*api,goal)
             self.review("Process your screen on this computer for up to 12 rounds?",self.capture)
-        self.worker(self.local.start,ready)
+        self.start_vision(ready)
 
     def choose(self):
         path = filedialog.askdirectory()
         if path:
             self.path = path
-            CONFIG.write_text(json.dumps({"speech":path}))
-            self.note(path)
+            self.settings["speech"] = path
+            self.save()
+            self.warm_speech()
+            self.note("Speech model selected.")
 
     def note(self,text):
-        self.log.insert("end",str(text)+"\n")
-        self.log.see("end")
+        msg = str(text)
+        self.message.config(text=msg if len(msg)<155 else msg[:150]+"…")
 
     def poll(self):
         try:
@@ -156,11 +193,28 @@ class Desk:
                 self.events.get_nowait()()
         except Exception as error:
             self.fail(str(error))
-        self.root.after(35,self.poll)
+        self.root.after(15,self.poll)
 
     def state(self,name):
         self.stage = name
-        self.status.config(text=name.capitalize())
+        title = name.capitalize()
+        hint = "F10 cancels pending work"
+        if name=="idle":
+            title = ["Hold F8 to talk","Tap F8 to talk","Tap F8 to start"][self.activation.current()]
+            hint = "Pointer focus · no dictation" if self.pointer_only.get() else "Or click the sprout to listen"
+            if not self.path:
+                hint = "Choose a speech model in Settings"
+        elif name=="listening":
+            hint = "Release to run · F10 cancels" if self.recording.hold else "Pause to run · F10 cancels"
+        elif name=="review":
+            title,hint = "Review this step","F9 approves · F10 cancels"
+        self.status.config(text=title)
+        self.hint.config(text=hint)
+        for widget in (self.activation,self.mode):
+            widget.config(state="readonly" if name=="idle" else "disabled")
+        if name!="review":
+            self.approval.pack_forget()
+            self.review_box.pack_forget()
 
     def guarded(self,fn):
         serial = self.serial
@@ -172,7 +226,7 @@ class Desk:
                     self.fail(str(error))
         return run
 
-    def worker(self,work,then):
+    def worker(self,work,then,daemon=True):
         serial = self.serial
         def run():
             try:
@@ -181,7 +235,7 @@ class Desk:
             except Exception as error:
                 callback = lambda msg=str(error):self.fail(msg)
             self.events.put(lambda:callback() if serial==self.serial else None)
-        threading.Thread(target=run,daemon=True).start()
+        threading.Thread(target=run,daemon=daemon).start()
 
     def close(self):
         self.stop()
@@ -196,44 +250,55 @@ class Desk:
 
     def stop(self):
         self.serial += 1
+        if self.recording:
+            self.recording.stop()
+            self.recording = None
+        if self.stage in ("warming up","starting local vision"):
+            self.local.close()
+        self.dismiss_guide()
+        self.note("Stopped · pending actions cleared")
         self.root.attributes("-topmost",False)
         self.pending = None
         self.repeat.set(False)
         self.ungrid()
         self.root.deiconify()
         self.state("idle")
+        if self.mode.current()==3:
+            self.defaults()
 
     def fail(self,msg):
         self.stop()
         self.note(msg)
 
-    def listen(self):
-        if self.stage != "idle":
-            self.stop()
+    def listen(self,hold=False):
+        if self.stage!="idle":
+            if self.stage in ("listening","opening mic"):
+                self.stop()
             return
         if not self.path:
-            self.note("Choose an unpacked Vosk model first.")
+            self.note("Choose a speech model in Settings first.")
             return
+        self.repeat.set(self.activation.current()==2)
         serial,path = self.serial,self.path
+        pointer_only = self.pointer_only.get()
+        recording = self.recording = speech_engine.Recording(self.voice,hold)
+        def started():
+            self.events.put(lambda:self.state("listening") if serial==self.serial and not recording.stopped else None)
         def hear():
             with self.mic_lock:
-                if serial != self.serial:
+                if serial!=self.serial or recording.stopped:
                     return ""
-                if not self.engine or self.engine[0]!=path:
-                    self.engine = path,vosk.Model(path)
-                rate = int(sd.query_devices(kind="input")["default_samplerate"])
-                recognizer = vosk.KaldiRecognizer(self.engine[1],rate)
-                with sd.RawInputStream(samplerate=rate,channels=1,dtype="int16") as stream:
-                    until = time.monotonic()+12
-                    while serial==self.serial and time.monotonic()<until:
-                        chunk,_ = stream.read(rate//10)
-                        if recognizer.AcceptWaveform(bytes(chunk)):
-                            text = json.loads(recognizer.Result())["text"]
-                            if text:
-                                return text
-                    return json.loads(recognizer.FinalResult())["text"]
-        self.state("listening")
-        self.worker(hear,self.submit)
+                return recording.capture(self.load_model(path),started,pointer_only)
+        def heard(text):
+            self.state("processing")
+            self.recording = None
+            if pointer_only and "[unk]" in text:
+                return self.fail("Unclear pointer command. Try “show grid” or “mark one”.")
+            if not text:
+                self.note("No words heard. Wait for Listening before you speak.")
+            self.submit(text)
+        self.state("opening mic")
+        self.worker(hear,heard,daemon=False)
 
     def typed(self,event):
         if self.stage=="idle":
@@ -266,7 +331,23 @@ class Desk:
             self.api = (address(self.url.get(),i==1),self.model.get(),self.token.get() if i==2 else "",step["value"])
             self.history = []
             return self.review("Share screen and goal for up to 12 rounds with "+self.api[0]+"?",self.capture)
-        if a=="show grid":
+        if a in ("path","mark","return","clear marks"):
+            self.ungrid()
+            if a=="path":
+                self.point(destination(self.screen,step["cells"]))
+            elif a=="clear marks":
+                self.marks.clear()
+                self.note("All pointer marks cleared.")
+            else:
+                slot = step["slot"]
+                if a=="mark":
+                    self.marks[slot] = self.pointer.position
+                    self.note(f"Saved spot {slot}. Say “return {slot}” to point here.")
+                elif slot in self.marks:
+                    self.point(self.marks[slot])
+                else:
+                    raise ValueError(f"Say “mark {slot}” at a spot first.")
+        elif a=="show grid":
             self.draw(self.screen)
         elif a=="hide grid":
             self.ungrid()
@@ -278,12 +359,14 @@ class Desk:
                 self.draw(rect)
             else:
                 self.ungrid()
-                self.pointer.position = (rect[0]+rect[2]//2,rect[1]+rect[3]//2)
+                self.point(destination(rect,[]))
                 if a=="click":
                     self.root.after(120,self.guarded(lambda:(self.execute({"action":"click"}),self.finish())))
                     return
         else:
             self.ungrid()
+            if a=="type":
+                return self.type_text(step["value"],self.finish)
             self.execute(step)
         self.finish()
 
@@ -302,6 +385,18 @@ class Desk:
             canvas.create_rectangle(u,v,u+a,v+b,outline="#86ffda")
             canvas.create_text(u+a//2,v+b//2,text=str(n),fill="white",font=("Helvetica",max(10,min(34,b//3))))
 
+    def type_text(self,text,done):
+        self.state("typing")
+        def send():
+            nonlocal text
+            self.keys.type(text[:12])
+            text = text[12:]
+            if text:
+                self.root.after(12,self.guarded(send))
+            else:
+                done()
+        send()
+
     def execute(self,step):
         a,v = step["action"],step.get("value")
         if "x" in step:
@@ -310,8 +405,6 @@ class Desk:
             self.pointer.click(mouse.Button.right if a=="right click" else mouse.Button.left,2 if a=="double click" else 1)
         elif a in SCROLL:
             self.pointer.scroll(0,4 if a=="scroll up" else -4)
-        elif a=="type":
-            self.keys.type(v)
         elif a=="key":
             if v in WINDOWS:
                 modifier,key = WINDOWS[v]
@@ -326,8 +419,16 @@ class Desk:
     def review(self,text,fn):
         self.root.deiconify()
         self.root.attributes("-topmost",True)
-        self.state("F9 approve · F10 cancel")
-        self.note(text)
+        if self.details.winfo_manager():
+            self.toggle_settings()
+        self.state("review")
+        self.approval.pack(side="left",padx=8)
+        self.note("Check the target and active window before approving.")
+        self.review_box.pack(fill="x",before=self.entry,pady=(0,8))
+        self.transcript.config(state="normal")
+        self.transcript.delete("1.0","end")
+        self.transcript.insert("end",text+"\n\nGoal · "+self.api[3]+"\nModel · "+self.api[1])
+        self.transcript.config(state="disabled")
         self.pending = fn
 
     def approve(self):
@@ -347,11 +448,22 @@ class Desk:
     def propose(self,step):
         if step["action"]=="done":
             return self.fail(step["value"])
-        def apply():
-            self.execute(step)
+        def complete():
             self.history.append(step)
             self.root.after(950,self.guarded(self.capture))
-        self.review(json.dumps(step,ensure_ascii=False),apply)
+        def apply():
+            if step["action"]=="type":
+                return self.type_text(step["value"],complete)
+            self.execute(step)
+            complete()
+        action = step["action"]
+        if "x" in step:
+            proposal = f'{action.capitalize()} at {step["x"]/10}% across, {step["y"]/10}% down'
+        elif "value" in step:
+            proposal = f'{action.capitalize()} “{step["value"]}”'
+        else:
+            proposal = action.capitalize()
+        self.review(proposal,apply)
 
 
 if __name__=="__main__":
@@ -362,15 +474,37 @@ if __name__=="__main__":
         ctypes.windll.user32.SetProcessDPIAware()
     dependencies()
     if "--verify" in sys.argv:
+        speech_engine.load()
         vosk.Model(str(BUNDLED))
         Path("verified.txt").write_text("Speech model loaded")
         sys.exit(0)
-    window = tk.Tk()
+    if sys.platform=="win32":
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("com.gabecodez.canopy")
+    window = tk.Tk(className="Canopy")
     app = Desk(window)
     if "--smoke" in sys.argv:
         for i in (1,2,3,0):
             app.mode.current(i)
             app.defaults()
+        app.toggle_settings()
+        app.toggle_settings()
+        # A held F9 must never approve a second step on an X11 repeat.
+        app.api = ("localhost","canopy","","test goal")
+        app.review("Test prompt",lambda:None)
+        app.key_event(kb.Key.f9,True)
+        assert app.pending is None
+        app.propose({"action":"type","value":"a"*1000})
+        app.key_event(kb.Key.f9,False)
+        app.key_event(kb.Key.f9,True)
+        assert app.pending is not None
+        app.stop()
+        app.submit("move five two")
+        app.submit("mark one")
+        app.submit("move two nine")
+        app.submit("return one")
+        assert app.pointer.position == app.marks[1]
+        app.submit("clear marks")
+        assert not app.marks
         app.submit("show grid")
         app.submit("zoom five")
         assert app.rect == cell(app.screen,5)
@@ -379,11 +513,3 @@ if __name__=="__main__":
         app.stop()
         window.after(500,app.close)
     window.mainloop()
-
-
-
-
-
-
-
-

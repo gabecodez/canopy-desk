@@ -28,13 +28,32 @@ def parse(text):
         return {"action":"assist", "value":text[7:]}
     if s in ("show grid", "hide grid", "stop", "cancel") or s in POINTER[:-1] + SCROLL:
         return {"action":s}
+    if s == "clear marks":
+        return {"action":s}
+    words = s.split()
+    if len(words) == 2 and words[0] in ("mark","return"):
+        return {"action":words[0], "slot":number(words[1])}
+    if 3 <= len(words) <= 5 and words[0] == "move":
+        return {"action":"path","cells":[number(word) for word in words[1:]]}
     match = re.fullmatch(r"(zoom|move|click) (\w+)", s)
     if match:
-        word = match[2]
-        n = NUMBERS.index(word) if word in NUMBERS else int(word)
-        if 1 <= n <= 9:
-            return {"action":match[1], "cell":n}
+        return {"action":match[1], "cell":number(match[2])}
     return validate({"action":"key", "value":s.removeprefix("press ")})
+
+
+def number(word):
+    if word in NUMBERS[1:]:
+        return NUMBERS.index(word)
+    if len(word)==1 and word in "123456789":
+        return int(word)
+    raise ValueError("Choose a number from one to nine.")
+
+
+def destination(rect, cells):
+    for n in cells:
+        rect = cell(rect,n)
+    x,y,w,h = rect
+    return x+w//2,y+h//2
 
 
 def validate(step):
