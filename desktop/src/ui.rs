@@ -9,8 +9,66 @@ const DIM: Color = Color::from_rgb(66, 101, 98);
 const FOAM: Color = Color::from_rgb(225, 241, 235);
 const MINT: Color = Color::from_rgb(169, 246, 179);
 const MILK: Color = Color::from_rgb(249, 253, 248);
+
+// Two narrow reflections leave the middle clear for the label. Use the same
+// geometry for round icon buttons and pills, without a continuous animation.
+fn water(p: &egui::Painter, rect: Rect, response: &egui::Response) {
+    let rect = rect.shrink(1.);
+    let radius = rect.height().min(rect.width()) * 0.5;
+    let pressed = response.is_pointer_button_down_on();
+    let alpha = if pressed {
+        0.52
+    } else if response.hovered() {
+        1.25
+    } else {
+        1.
+    };
+    let mut mesh = egui::Mesh::default();
+    for (y, tint) in [
+        (0.01, Color::from_rgba_premultiplied(82, 82, 82, 82)),
+        (0.06, Color::from_rgba_premultiplied(43, 43, 43, 43)),
+        (0.27, Color::TRANSPARENT),
+        (0.73, Color::TRANSPARENT),
+        (0.88, Color::from_black_alpha(13)),
+        (0.98, Color::from_rgba_premultiplied(24, 53, 46, 57)),
+    ] {
+        let inset = radius
+            - (radius * radius - (rect.height() * (y - 0.5_f32)).powi(2))
+                .max(0.)
+                .sqrt();
+        const COLUMNS: u32 = 9;
+        for column in 0..COLUMNS {
+            let t = column as f32 / (COLUMNS - 1) as f32;
+            let edge = (2. * t - 1.).powi(2);
+            let x = rect.left() + inset + t * (rect.width() - 2. * inset);
+            let v = y + (0.5 - y) * edge * 0.17;
+            let i = mesh.vertices.len() as u32;
+            mesh.colored_vertex(
+                pos2(x, rect.top() + rect.height() * v),
+                tint.gamma_multiply(alpha * (1. - edge * 0.72)),
+            );
+            if i >= COLUMNS && column > 0 {
+                mesh.add_triangle(i - COLUMNS - 1, i - COLUMNS, i - 1);
+                mesh.add_triangle(i - 1, i - COLUMNS, i);
+            }
+        }
+    }
+    p.add(mesh);
+    let center = rect.left_center() + vec2(radius, 0.);
+    let glint = (0..=6)
+        .map(|i| center + Vec2::angled(3.87 + i as f32 * 0.095) * (radius - 2.))
+        .collect();
+    p.add(egui::Shape::line(
+        glint,
+        (
+            1.3,
+            Color::from_rgba_premultiplied(94, 94, 94, 94).gamma_multiply(alpha),
+        ),
+    ));
+}
+
 fn pill(ui: &mut Ui, name: &str, dark: bool) -> egui::Response {
-    ui.add(
+    let response = ui.add(
         egui::Button::new(RichText::new(name).size(14.).strong().color(if dark {
             MILK
         } else {
@@ -20,7 +78,11 @@ fn pill(ui: &mut Ui, name: &str, dark: bool) -> egui::Response {
         .stroke(Stroke::NONE)
         .corner_radius(19)
         .min_size(vec2(64., 35.)),
-    )
+    );
+    if ui.is_rect_visible(response.rect) && response.enabled() {
+        water(ui.painter(), response.rect, &response);
+    }
+    response
 }
 fn cut(s: &str, n: usize) -> String {
     let mut chars = s.chars();
@@ -309,6 +371,11 @@ impl Desk {
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text("Type a command, question or screen task");
             p.circle_filled(center, 17., if keyboard.hovered() { MINT } else { FOAM });
+            water(
+                p,
+                Rect::from_center_size(center, Vec2::splat(34.)),
+                &keyboard,
+            );
             p.rect_stroke(
                 Rect::from_center_size(center, vec2(21., 15.)),
                 4,
@@ -336,6 +403,7 @@ impl Desk {
             16.,
             if arrow.hovered() { MINT } else { FOAM },
         );
+        water(p, expand.shrink(1.), &arrow);
         let mid = expand.center();
         if compact {
             for i in -1..=1 {
