@@ -2,9 +2,10 @@ import base64
 import io
 import json
 import sys
-import re
+import speech_engine
+from actions import search_url
 import urllib.request
-from urllib.parse import urlsplit, urlencode
+from urllib.parse import urlsplit
 
 SHORTCUTS = dict(zip("copy cut paste undo save find refresh".split(), "cxvz sfr".replace(" ", "")))
 SHORTCUTS.update({"select all":"a", "new tab":"t", "address bar":"l", "bold":"b",
@@ -16,59 +17,19 @@ if sys.platform=="win32":
     KEYS.extend(WINDOWS)
 POINTER = ("click", "double click", "right click", "move")
 SCROLL = ("scroll up", "scroll down")
-NUMBERS = "zero one two three four five six seven eight nine".split()
 
 
 def parse(text):
-    text = text.strip()
-    s = text.lower().rstrip(".!?")
-    if s.startswith("type "):
-        return validate({"action":"type", "value":text[5:]})
-    if s.startswith("ask "):
-        return question(text[4:])
-    # Fixed destination and an encoded query only. Never interpret a spoken URL.
-    shop = re.fullmatch(r"(?:please )?(?:find|search for|look for) (.+?) (?:on|at) amazon(?:\.com)?(?: (.+))?",s)
-    if shop:
-        item = re.sub(r"^(?:a|an|the) ","",shop[1])
-        modifier = re.sub(r"^(?:that is|that's|which is|that are|in) ","",shop[2] or "")
-        query = (modifier+" "+item).strip()
-        if query and query.isprintable() and len(query)<=250:
-            return {"action":"search", "value":query}
-    if s.startswith("assist "):
-        return {"action":"assist", "value":text[7:]}
-    if s in ("show grid", "hide grid", "stop", "cancel") or s in POINTER[:-1] + SCROLL:
-        return {"action":s}
-    if s == "clear marks":
-        return {"action":s}
-    words = s.split()
-    if len(words) == 2 and words[0] in ("mark","return"):
-        return {"action":words[0], "slot":number(words[1])}
-    if 3 <= len(words) <= 5 and words[0] == "move":
-        return {"action":"path","cells":[number(word) for word in words[1:]]}
-    match = re.fullmatch(r"(zoom|move|click) (\w+)", s)
-    if match:
-        return {"action":match[1], "cell":number(match[2])}
-    if s.startswith(("what ","why ","when ","how ","who ","where ","which ","can you ","could you ","explain ","tell me ","find ")):
-        return question(text)
-    return validate({"action":"key", "value":s.removeprefix("press ")})
-
-
-def question(text):
-    if not text.isprintable() or not 1<=len(text)<=2000:
-        raise ValueError("Ask a single question of up to 2,000 characters.")
-    return {"action":"ask","value":text}
+    if not text.strip().isprintable():
+        raise ValueError("Use one line of text.")
+    step = speech_engine.parse_command(text)
+    if not step:
+        raise ValueError("Unrecognized command. Try “show grid” or use “ask” for a question.")
+    return step
 
 
 def amazon_url(query):
-    return "https://www.amazon.com/s?"+urlencode({"k":query})
-
-
-def number(word):
-    if word in NUMBERS[1:]:
-        return NUMBERS.index(word)
-    if len(word)==1 and word in "123456789":
-        return int(word)
-    raise ValueError("Choose a number from one to nine.")
+    return search_url("amazon",query)
 
 
 def destination(rect, cells):

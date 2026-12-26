@@ -1,16 +1,9 @@
 """Compact desktop panel. All Tk work stays on the main thread."""
 import math
+from companion import Companion, INK, MINT, WHITE, SUB, FIELD, FONT
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
-
-INK = "#103c35"
-MINT = "#bdf6ad"
-SUB = "#bcdbcf"
-FIELD = "#204f46"
-WHITE = "#f7fff5"
-FONT = "Helvetica"
-
 
 def button(parent, text, command, accent=False):
     if parent.tk.call("tk","windowingsystem")=="aqua":
@@ -35,7 +28,7 @@ def field(parent, title="", **kwargs):
                     highlightbackground=FIELD,highlightcolor=MINT,**kwargs)
 
 
-class Panel:
+class Panel(Companion):
     def layout(self, bundled):
         root = self.root
         root.title("Canopy Desk")
@@ -77,17 +70,30 @@ class Panel:
         controls.pack(fill="x")
         self.more = button(controls,"Settings",self.toggle_settings)
         self.more.pack(side="left")
+        self.float_button = button(controls,"Float",self.float_panel)
+        self.float_button.pack(side="left",padx=4)
         self.approval = button(controls,"F9  Approve",self.approve,True)
         button(controls,"F10  Stop",self.stop).pack(side="right")
         self.details = tk.Frame(root,bg=INK)
+        row = tk.Frame(self.details,bg=INK)
+        row.pack(fill="x",pady=(10,0))
+        label(row,"Talk button").pack(side="left")
+        self.talk_choice = ttk.Combobox(row,state="readonly",width=16,values=list(self.bindings))
+        self.talk_choice.set(self.talk_name)
+        self.talk_choice.pack(side="right")
+        self.talk_choice.bind("<<ComboboxSelected>>",self.change_key)
         self.activation = ttk.Combobox(self.details,state="readonly",values=[
-            "Hold F8 to speak","Tap F8 for one command","Keep listening · no wake word"])
+            "Hold to speak","Tap for one command","Keep listening · no wake word"])
         self.activation.current(0)
-        self.activation.pack(fill="x",pady=(14,5))
+        self.activation.pack(fill="x",pady=(5,5))
         self.activation.bind("<<ComboboxSelected>>",self.change_activation)
         self.pointer_only = tk.BooleanVar()
         tk.Checkbutton(self.details,text="Pointer focus · grid, marks, clicks and scrolling",
                        variable=self.pointer_only,command=self.change_activation,bg=INK,fg=WHITE,
+                       selectcolor=FIELD,activebackground=INK,activeforeground=MINT).pack(anchor="w")
+        self.read_aloud = tk.BooleanVar(value=self.settings.get("read_aloud",True))
+        tk.Checkbutton(self.details,text="Read replies aloud with the local voice",
+                       variable=self.read_aloud,command=self.voice_changed,bg=INK,fg=WHITE,
                        selectcolor=FIELD,activebackground=INK,activeforeground=MINT).pack(anchor="w")
         self.motion = tk.BooleanVar(value=self.settings.get("motion",True))
         tk.Checkbutton(self.details,text="Animate the mic and show a pointer guide",
@@ -110,10 +116,9 @@ class Panel:
         self.token = field(self.key_row,"API key · memory only",show="*")
         self.url.bind("<KeyRelease>",lambda e:self.token.delete(0,"end"))
         self.token.pack(fill="x",ipady=3)
-        self.mode.current(0)
+        self.mode.current(3 if self.has_local else 0)
         self.defaults()
-        self.frame = 0
-        self.animate()
+        self.setup_companion()
 
     def toggle_settings(self):
         if self.details.winfo_manager():
@@ -123,33 +128,6 @@ class Panel:
             self.details.pack(fill="x")
             self.more.config(text="Done")
         self.root.geometry("")
-
-    def animate(self):
-        c = self.face
-        active = self.stage=="listening"
-        motion = self.motion.get()
-        self.frame += 1
-        t = self.frame
-        level = self.recording.level()/100 if active and self.recording and motion else 0
-        bob = round(3*math.sin(t*.45)) if motion and (active or self.hover) else 0
-        if active or self.hover or t%70 in (0,1) or self.last_face != (motion,active,self.hover):
-            c.delete("all")
-            color = "#ffce83" if active else MINT
-            c.create_oval(2,2,74,74,fill=FIELD,outline=color if active or self.hover else FIELD,width=2)
-            c.create_arc(13,16+bob,63,66+bob,start=0,extent=180,fill=color,outline="")
-            c.create_line(38,39+bob,38,56+bob,width=6,fill=color,capstyle="round")
-            for x in (30,46):
-                blink = motion and (t%70==0 or (self.hover and x==46))
-                c.create_line(x,29+bob,x,30+bob if blink else 33+bob,fill=INK,width=3,capstyle="round")
-            c.create_arc(34,30+bob,42,37+bob,start=190,extent=160,style="arc",width=2,outline=INK)
-            if active:
-                for i in range(5):
-                    h = 2 + level*(7-abs(i-2)*2)
-                    c.create_line(26+6*i,62-h,26+6*i,62+h,fill=color,width=3)
-            self.last_face = (motion,active,self.hover)
-        self.root.after(50 if active or self.hover else 110,self.animate)
-
-    last_face = None
 
     def dismiss_guide(self):
         if self.guide:
@@ -162,7 +140,7 @@ class Panel:
         if not self.motion.get():
             return
         # Keep the real cursor and its click target clear on every platform.
-        x,y = pos
+        x,y = map(round,pos)
         dx = 12 if x+62 < self.screen[2] else -56
         dy = 12 if y+68 < self.screen[3] else -60
         panel = self.guide = tk.Toplevel(self.root)
@@ -180,6 +158,6 @@ class Panel:
                 self.dismiss_guide()
                 return
             offset = round(abs(math.sin(frame*.55))*8*(1-frame/15))
-            panel.geometry(f"42x42+{x+dx}+{y+dy-offset}")
+            panel.geometry(f"42x42{x+dx:+d}{y+dy-offset:+d}")
             panel.after(32,lambda:bounce(frame+1))
         bounce(0)

@@ -4,3 +4,8 @@ https://alphacephei.com/vosk/models
 https://www.apache.org/licenses/LICENSE-2.0
 Python, Tcl/Tk, Pillow, pynput, sounddevice and bundled dependencies retain their respective licenses.
 Source and build instructions: https://github.com/gabecodez/canopy-desk
+
+Linux speech output uses Carnegie Mellon Flite with the CMU US SLT voice.
+The distribution includes its license and notices under licenses/flite/copyright.
+The Rust command router includes serde_json and its dependencies under their
+respective licenses. See voice/Cargo.lock for versions.

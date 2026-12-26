@@ -37,6 +37,9 @@ if sys.platform == "darwin":
 else:
     if sys.platform.startswith("linux"):
         args += ["--hidden-import","pynput.keyboard._xorg","--hidden-import","pynput.mouse._xorg","--hidden-import","pynput._util.xorg","--add-binary","/usr/lib/x86_64-linux-gnu/libportaudio.so.2:."]
+        for lib in ("flite","flite_cmulex","flite_usenglish","flite_cmu_us_slt"):
+            args += ["--add-binary",f"/usr/lib/x86_64-linux-gnu/lib{lib}.so.1:."]
+        args += ["--add-data","/usr/share/doc/libflite1/copyright:licenses/flite"]
         PyInstaller.__main__.run(args+["--onedir","canopy.py"])
         for file in ("assets/canopy.png","add-to-menu.sh"):
             shutil.copy(file,"dist/Canopy")

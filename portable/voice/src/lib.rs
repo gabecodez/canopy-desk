@@ -1,11 +1,14 @@
 //! PortAudio to Vosk, without a Python callback per audio frame.
 //! The caller owns both handles and keeps them open until capture returns.
+mod commands;
 use std::ffi::{c_int, c_ulong, c_void};
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+use std::sync::Mutex;
 
 pub struct Session {
     stopped: AtomicU8,
     level: AtomicU8,
+    replay: Mutex<Vec<i16>>,
 }
 
 #[no_mangle]
@@ -13,6 +16,7 @@ pub extern "C" fn voice_new() -> *mut Session {
     Box::into_raw(Box::new(Session {
         stopped: AtomicU8::new(0),
         level: AtomicU8::new(0),
+        replay: Mutex::new(Vec::new()),
     }))
 }
 
@@ -93,7 +97,13 @@ pub unsafe extern "C" fn voice_capture(
             }
         });
         // Release stops the producer. Decode every block up to the release.
+        let mut history = Vec::with_capacity(rate as usize);
+        let max_samples = rate as usize * 6;
         for block in rx {
+            // Only short commands can be retried. Never decode a truncated phrase.
+            if history.len() <= max_samples {
+                history.extend_from_slice(&block);
+            }
             let status = match accept(recognizer, block.as_ptr(), frames as c_int) {
                 0 => continue,
                 1 => match endpoint() {
@@ -105,10 +115,88 @@ pub unsafe extern "C" fn voice_capture(
                 _ => -3,
             };
             voice_stop(session);
+            if status == 1 && history.len() <= max_samples {
+                *session.replay.lock().unwrap() = history;
+            }
             return status;
         }
-        reader.join().unwrap_or(-2)
+        let result = reader.join().unwrap_or(-2);
+        if result == 0 && history.len() <= max_samples {
+            *session.replay.lock().unwrap() = history;
+        }
+        result
     })
+}
+
+/// # Safety
+/// Call after capture with a fresh Vosk recognizer at the original rate and
+/// a matching accept_waveform_s function. Audio is consumed exactly once.
+#[no_mangle]
+pub unsafe extern "C" fn voice_retry(
+    session: &Session,
+    recognizer: *mut c_void,
+    accept: Accept,
+) -> c_int {
+    let samples = std::mem::take(&mut *session.replay.lock().unwrap());
+    if samples.is_empty() || recognizer.is_null() {
+        return 0;
+    }
+    if accept(recognizer, samples.as_ptr(), samples.len() as c_int) < 0 {
+        -1
+    } else {
+        1
+    }
+}
+
+type Write = unsafe extern "C" fn(*mut c_void, *const i16, c_ulong) -> c_int;
+
+/// # Safety
+/// Provide a live mono int16 PortAudio output stream, its Pa_WriteStream,
+/// and a readable buffer of len little-endian mono samples. The caller owns
+/// the stream until playback returns. Stop can be signaled from the UI.
+#[no_mangle]
+pub unsafe extern "C" fn voice_play(
+    session: &Session,
+    stream: *mut c_void,
+    write: Write,
+    pcm: *const u8,
+    len: usize,
+    source: u32,
+    rate: u32,
+) -> c_int {
+    if stream.is_null()
+        || pcm.is_null()
+        || len == 0
+        || len > 32_000_000
+        || !(8000..=192000).contains(&source)
+        || !(8000..=384000).contains(&rate)
+    {
+        return -1;
+    }
+    let samples = std::slice::from_raw_parts(pcm, len * 2);
+    let get = |i: usize| i16::from_le_bytes([samples[2 * i], samples[2 * i + 1]]) as f64;
+    let mut block = vec![0i16; rate as usize / 50];
+    let ratio = source as f64 / rate as f64;
+    let count = (len as f64 / ratio) as usize;
+    for start in (0..count).step_by(block.len()) {
+        if session.stopped.load(Relaxed) != 0 {
+            break;
+        }
+        let size = block.len().min(count - start);
+        for (offset, sample) in block[..size].iter_mut().enumerate() {
+            let position = (start + offset) as f64 * ratio;
+            let i = (position as usize).min(len - 1);
+            let a = get(i);
+            *sample = (a + (get((i + 1).min(len - 1)) - a) * position.fract()) as i16;
+        }
+        session.level.store(meter(&block[..size]), Relaxed);
+        match write(stream, block.as_ptr(), size as c_ulong) {
+            0 | -9980 => (), // paOutputUnderflowed, the following block is still valid
+            _ => return -2,
+        }
+    }
+    session.level.store(0, Relaxed);
+    0
 }
 
 #[cfg(test)]
