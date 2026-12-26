@@ -208,3 +208,15 @@ motion.addEventListener('change',()=>pause(motion.matches));
 document.addEventListener('visibilitychange',schedule);
 showScene(0);
 pause(paused);
+
+const pet=$('#pet');
+pet.disabled=false;
+$('#pet-tip').textContent='Try petting the sprout';
+let petTimer;
+pet.onclick=()=>{
+  clearTimeout(petTimer);
+  pet.classList.remove('happy');
+  void pet.offsetWidth;
+  pet.classList.add('happy');
+  petTimer=setTimeout(()=>pet.classList.remove('happy'),1050);
+};

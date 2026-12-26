@@ -2,7 +2,7 @@
 
 [Website and command guide](https://gabecodez.github.io/canopy-desk/) · [Release files](https://github.com/gabecodez/canopy-desk/releases/latest)
 
-Open-source voice control for your desktop. Every desktop package includes offline US English speech recognition. You can use every feature locally, including screen analysis. Optional local questions and vision need a one-time model download. Online searches require internet.
+Open-source voice control for your desktop. Every desktop package includes offline US English speech recognition. Desktop shortcuts, the companion and pointer controls run locally. Optional local questions and vision need a one-time model download. Online searches require internet.
 
 | Platform | Download | Start |
 | --- | --- | --- |
@@ -14,15 +14,26 @@ Preview builds. Windows is unsigned. macOS is ad-hoc signed and unnotarized. Sys
 
 ## First minute
 
+The floating sprout appears near the top right. Drag the text handle to move it. Click **Listen** for one command or **Open** for the panel. Use **Float** to return. Pet the floating sprout, rub back and forth to tickle it, or right-click for **Catch a firefly**. Playing never starts the microphone.
+
 1. Focus a blank document. Hold F8, wait for **Listening**, say **type hello world**, then release.
 2. Hold F8 again and say **select all**. Direct commands execute immediately. F10 stops listening and cancels pending work.
 3. Say **show grid**, **zoom five**, then **move two**. To skip the overlay, say **move five two** in one breath. Use two to four numbers to point at nested cells without clicking.
 4. Say **mark one** to remember the current pointer position. **Return one** points there again. Use slots one through nine. These are fixed positions, even when a window moves. **Clear marks** or quit to forget them.
 
-The sprout starts listening with a click. Settings offers tap-to-talk, continuous listening and Pointer focus. Continuous listening has no wake word, so nearby speech can trigger actions. Pointer focus narrows speech to the grid, marks, clicks and scrolling. Turn it off for dictation and questions. Held commands time out after 30 seconds. Disable motion to hide the animated pointer guide.
+Open **Settings → Talk button** to choose a function key, right modifier or supported mouse button. The setting is saved on this device. F9 and F10 remain reserved. The button still performs its normal function in other apps, so choose an unused one. Settings offers tap-to-talk, continuous listening and Pointer focus. Continuous listening has no wake word, so nearby speech can trigger actions. Pointer focus narrows speech to the grid, marks, clicks and scrolling. Turn it off for dictation and questions. Held commands time out after 30 seconds. Disable motion to hide the animated pointer guide.
+
+## Local requests
+
+- **What time is it**, **what day is it** and **what can you do** work offline out of the box. The sprout speaks replies with a local voice. Turn off **Read replies aloud** for private or quiet use. F10 interrupts playback.
+- **Please open the calculator**, **open the text editor** and **open the downloads folder** show a preview. F9 approves. Exact app availability depends on your system.
+- **Select everything then copy it** proposes a sequence. Review all steps and the target before F9. Chains support up to four editing, navigation or scrolling actions. A phrase beginning with **type** stays literal.
+- **Scroll down three times** accepts counts from one to nine.
+- Canopy retries missed short commands in memory with a smaller vocabulary and asks for confirmation before acting on a recovered instruction. Check uncertain dictation before approving it.
 
 ## Questions and searches
 
+- **Search YouTube for cooking lessons**, **find libraries on maps** and **search Wikipedia for oak trees** open the selected site after approval. **Search for** uses Google.
 - **Find an umbrella on Amazon that is blue** previews a search for “blue umbrella”. F9 opens Amazon.com in your browser. It does not purchase anything. This search needs no model.
 - **Ask why does it rain** sends only the question to the selected model after F9 approval. The reply is text only and cannot run commands. Use the **ask** prefix for arbitrary questions.
 - Type a request in the panel and press Enter to run it after two seconds. Switch focus to the target window for direct desktop actions.
@@ -41,6 +52,6 @@ The optional model files live in the .canopy-desk/vision-b13638 folder inside yo
 
 [Build instructions](portable/README.md) · [Packaging workflow](.github/workflows/bundle.yml)
 
-The Rust library handles microphone capture, buffering, level metering and Vosk input. Python handles the desktop UI, shortcuts, model requests and packaging. The original Windows C# edition remains available in the repository and v0.2.0 release.
+Rust handles audio capture, buffering, metering, recognition replay, local command routing, voice resampling and playback. Python handles the desktop UI, shortcuts, model requests and packaging. The original Windows C# edition remains available in the repository and v0.2.0 release.
 
 Canopy is independent MIT-licensed software. Bundled components retain their licenses. See [notices](portable/NOTICE.txt), [Vosk models](https://alphacephei.com/vosk/models), [llama.cpp](https://github.com/ggml-org/llama.cpp) and [Qwen model](https://huggingface.co/ggml-org/Qwen3-VL-2B-Instruct-GGUF).
