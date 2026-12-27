@@ -5,84 +5,58 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 pub const COMPACT: Vec2 = vec2(342., 82.);
 const INK: Color = Color::from_rgb(13, 54, 49);
-const DIM: Color = Color::from_rgb(66, 101, 98);
-const FOAM: Color = Color::from_rgb(225, 241, 235);
-const MINT: Color = Color::from_rgb(169, 246, 179);
-const MILK: Color = Color::from_rgb(249, 253, 248);
 
-// Two narrow reflections leave the middle clear for the label. Use the same
-// geometry for round icon buttons and pills, without a continuous animation.
-fn water(p: &egui::Painter, rect: Rect, response: &egui::Response) {
-    let rect = rect.shrink(1.);
-    let radius = rect.height().min(rect.width()) * 0.5;
-    let pressed = response.is_pointer_button_down_on();
-    let alpha = if pressed {
-        0.52
-    } else if response.hovered() {
-        1.25
+struct Palette {
+    ink: Color,
+    dim: Color,
+    foam: Color,
+    mint: Color,
+    panel: Color,
+    border: Color,
+    primary: Color,
+    on_primary: Color,
+}
+fn palette(dark: bool) -> Palette {
+    let mint = Color::from_rgb(169, 246, 179);
+    let milk = Color::from_rgb(249, 253, 248);
+    if dark {
+        Palette {
+            ink: milk,
+            dim: Color::from_rgb(170, 202, 196),
+            foam: Color::from_rgb(34, 62, 64),
+            mint: Color::from_rgb(42, 104, 86),
+            panel: Color::from_rgb(15, 33, 37),
+            border: Color::from_rgb(59, 96, 92),
+            primary: mint,
+            on_primary: INK,
+        }
     } else {
-        1.
-    };
-    let mut mesh = egui::Mesh::default();
-    for (y, tint) in [
-        (0.01, Color::from_rgba_premultiplied(82, 82, 82, 82)),
-        (0.06, Color::from_rgba_premultiplied(43, 43, 43, 43)),
-        (0.27, Color::TRANSPARENT),
-        (0.73, Color::TRANSPARENT),
-        (0.88, Color::from_black_alpha(13)),
-        (0.98, Color::from_rgba_premultiplied(24, 53, 46, 57)),
-    ] {
-        let inset = radius
-            - (radius * radius - (rect.height() * (y - 0.5_f32)).powi(2))
-                .max(0.)
-                .sqrt();
-        const COLUMNS: u32 = 9;
-        for column in 0..COLUMNS {
-            let t = column as f32 / (COLUMNS - 1) as f32;
-            let edge = (2. * t - 1.).powi(2);
-            let x = rect.left() + inset + t * (rect.width() - 2. * inset);
-            let v = y + (0.5 - y) * edge * 0.17;
-            let i = mesh.vertices.len() as u32;
-            mesh.colored_vertex(
-                pos2(x, rect.top() + rect.height() * v),
-                tint.gamma_multiply(alpha * (1. - edge * 0.72)),
-            );
-            if i >= COLUMNS && column > 0 {
-                mesh.add_triangle(i - COLUMNS - 1, i - COLUMNS, i - 1);
-                mesh.add_triangle(i - 1, i - COLUMNS, i);
-            }
+        Palette {
+            ink: INK,
+            dim: Color::from_rgb(66, 101, 98),
+            foam: Color::from_rgb(225, 241, 235),
+            mint,
+            panel: milk,
+            border: Color::from_rgb(196, 224, 211),
+            primary: INK,
+            on_primary: milk,
         }
     }
-    p.add(mesh);
-    let center = rect.left_center() + vec2(radius, 0.);
-    let glint = (0..=6)
-        .map(|i| center + Vec2::angled(3.87 + i as f32 * 0.095) * (radius - 2.))
-        .collect();
-    p.add(egui::Shape::line(
-        glint,
-        (
-            1.3,
-            Color::from_rgba_premultiplied(94, 94, 94, 94).gamma_multiply(alpha),
-        ),
-    ));
 }
 
-fn pill(ui: &mut Ui, name: &str, dark: bool) -> egui::Response {
-    let response = ui.add(
-        egui::Button::new(RichText::new(name).size(14.).strong().color(if dark {
-            MILK
+fn pill(ui: &mut Ui, name: &str, primary: bool) -> egui::Response {
+    let colors = palette(ui.visuals().dark_mode);
+    ui.add(
+        egui::Button::new(RichText::new(name).size(14.).strong().color(if primary {
+            colors.on_primary
         } else {
-            INK
+            colors.ink
         }))
-        .fill(if dark { INK } else { FOAM })
+        .fill(if primary { colors.primary } else { colors.foam })
         .stroke(Stroke::NONE)
         .corner_radius(19)
         .min_size(vec2(64., 35.)),
-    );
-    if ui.is_rect_visible(response.rect) && response.enabled() {
-        water(ui.painter(), response.rect, &response);
-    }
-    response
+    )
 }
 fn cut(s: &str, n: usize) -> String {
     let mut chars = s.chars();
@@ -165,7 +139,7 @@ fn pointer_friend(
         .on_hover_text(if active {
             "Stop listening"
         } else {
-            "Listen continuously until clicked again or F10"
+            "Listen continuously until clicked again or Esc"
         })
         .clicked()
 }
@@ -183,6 +157,7 @@ pub(super) struct PanelLayout {
 fn panel_size(page: Page, screen: Vec2) -> Vec2 {
     let room = (screen - vec2(16., 32.)).max(vec2(1., 1.));
     let wanted = match page {
+        Page::Welcome => vec2(454., 588.),
         Page::Bubble => COMPACT,
         Page::Desk => vec2(428., 410.),
         Page::Settings => vec2(428., 635.),
@@ -237,7 +212,10 @@ impl Desk {
         let current = ctx.input(|i| i.viewport().outer_rect);
         let actual = ctx.input(|i| i.screen_rect().size());
         let scale = ctx.pixels_per_point();
-        let size = panel_size(self.page, screen);
+        let mut size = panel_size(self.page, screen);
+        if self.tutorial.is_some() {
+            size.y = size.y.min(470.);
+        }
         let anchor = pos2(
             self.prefs["x"]
                 .as_f64()
@@ -245,6 +223,9 @@ impl Desk {
             self.prefs["y"].as_f64().unwrap_or(42.) as f32,
         );
         let mut panel = Rect::from_min_size(panel_origin(anchor, size, screen), size);
+        if self.page == Page::Welcome {
+            panel = Rect::from_center_size((screen * 0.5).to_pos2(), size);
+        }
         let target = self.review_target();
         if let Some((x, y)) = target {
             let factor = if cfg!(target_os = "macos") { 1. } else { scale };
@@ -303,7 +284,8 @@ impl Desk {
                     (actual.y * scale).round() as _,
                     (radius.min(actual.min_elem() / 2.) * scale).floor() as _,
                     passthrough,
-                    !passthrough && matches!(self.page, Page::Desk | Page::Settings),
+                    !passthrough
+                        && matches!(self.page, Page::Desk | Page::Settings | Page::Welcome),
                     self.focus_entry && self.page == Page::Desk,
                 );
             }
@@ -326,6 +308,7 @@ impl Desk {
         }
     }
     fn header(&mut self, ui: &mut Ui, compact: bool) {
+        let colors = palette(ui.visuals().dark_mode);
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 66.), Sense::hover());
         let active = self.mic != Mic::Off || (self.continuous && self.available());
         let t = ui.input(|i| i.time as f32);
@@ -350,9 +333,17 @@ impl Desk {
         let label = if self.page == Page::Review {
             "Approve request".into()
         } else if self.busy {
-            "Working…".into()
+            if self.controls {
+                "Working · Mic on".into()
+            } else {
+                "Working…".into()
+            }
         } else if self.speaking {
-            "Speaking".into()
+            if self.continuous {
+                "Speaking · Mic on".into()
+            } else {
+                "Speaking".into()
+            }
         } else if self.mic == Mic::Opening {
             "Opening mic…".into()
         } else if self.mic == Mic::Finishing {
@@ -403,7 +394,7 @@ impl Desk {
                 if active {
                     Color::from_rgb(17, 139, 98)
                 } else {
-                    INK
+                    colors.ink
                 },
             );
         }
@@ -412,15 +403,27 @@ impl Desk {
             Align2::LEFT_CENTER,
             cut(&label, 18),
             FontId::proportional(if compact { 16. } else { 19. }),
-            INK,
+            colors.ink,
         );
+        let key = self.approval_key();
+        let voice_hint = match self.mic {
+            Mic::Hearing => format!("{key} or say “approve”"),
+            Mic::Opening => format!("Opening mic… · {key}"),
+            _ => format!("{} for voice", self.button()),
+        };
         let subtitle = if self.speaking {
-            "F10 to stop"
+            if self.continuous {
+                "Say “stop talking”"
+            } else {
+                "Esc to stop"
+            }
         } else if self.page == Page::Review {
-            "F9 approve    F10 cancel"
+            &voice_hint
         } else if active && !self.preview.is_empty() {
             &self.preview
-        } else if !self.notice.is_empty() && compact && !active {
+        } else if compact && !self.response.is_empty() {
+            &self.response
+        } else if !self.notice.is_empty() && compact && (!active || self.correction.is_some()) {
             &self.notice
         } else if active {
             if self.hold {
@@ -438,7 +441,7 @@ impl Desk {
             Align2::LEFT_CENTER,
             cut(subtitle, if compact { 19 } else { 31 }),
             FontId::proportional(12.5),
-            DIM,
+            colors.dim,
         );
         let expand = Rect::from_center_size(face.left_center() - vec2(21., 0.), Vec2::splat(34.));
         if compact {
@@ -451,26 +454,29 @@ impl Desk {
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text("Type a command, question or screen task");
-            p.circle_filled(center, 17., if keyboard.hovered() { MINT } else { FOAM });
-            water(
-                p,
-                Rect::from_center_size(center, Vec2::splat(34.)),
-                &keyboard,
+            p.circle_filled(
+                center,
+                17.,
+                if keyboard.hovered() {
+                    colors.mint
+                } else {
+                    colors.foam
+                },
             );
             p.rect_stroke(
                 Rect::from_center_size(center, vec2(21., 15.)),
                 4,
-                (1.5, INK),
+                (1.5, colors.ink),
                 egui::StrokeKind::Inside,
             );
             for row in [-3., 0.] {
                 for col in -2..=2 {
-                    p.circle_filled(center + vec2(col as f32 * 3.3, row), 0.9, INK);
+                    p.circle_filled(center + vec2(col as f32 * 3.3, row), 0.9, colors.ink);
                 }
             }
             p.line_segment(
                 [center + vec2(-4., 3.5), center + vec2(4., 3.5)],
-                (1.5, INK),
+                (1.5, colors.ink),
             );
             if keyboard.clicked() {
                 if self.correction.is_some() && self.entry.is_empty() && !self.busy {
@@ -485,25 +491,30 @@ impl Desk {
         p.circle_filled(
             expand.center(),
             16.,
-            if arrow.hovered() { MINT } else { FOAM },
+            if arrow.hovered() {
+                colors.mint
+            } else {
+                colors.foam
+            },
         );
-        water(p, expand.shrink(1.), &arrow);
         let mid = expand.center();
         if compact {
             for i in -1..=1 {
-                p.circle_filled(mid + vec2(5. * i as f32, 0.), 1.6, INK);
+                p.circle_filled(mid + vec2(5. * i as f32, 0.), 1.6, colors.ink);
             }
         } else {
             for d in [-1., 1.] {
                 p.line_segment(
                     [mid + vec2(-5., 5. * d), mid + vec2(5., -5. * d)],
-                    (1.8, INK),
+                    (1.8, colors.ink),
                 );
             }
         }
         if arrow
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(if compact {
+            .on_hover_text(if self.pending.is_some() {
+                "Skip request"
+            } else if compact {
                 "Open Canopy"
             } else {
                 "Return to floating mode"
@@ -518,10 +529,17 @@ impl Desk {
                 self.persist();
             }
         }
-        if self.glide.as_ref().is_some_and(|g| g.animate) {
+        if self.glide.as_ref().is_some_and(|g| g.animate) || self.impact.is_some() {
             p.circle_filled(face.center(), 28., INK);
-            p.circle_stroke(face.center(), 15., (2., MINT));
-        } else if pointer_friend(ui, face, active, self.speaking, level, self.motion()) {
+            p.circle_stroke(face.center(), 15., (2., Color::from_rgb(169, 246, 179)));
+        } else if pointer_friend(
+            ui,
+            face,
+            active || self.pending.is_some(),
+            self.speaking,
+            level,
+            self.motion(),
+        ) {
             if self.pending.is_some() {
                 self.stop();
             } else {
@@ -530,6 +548,7 @@ impl Desk {
         }
     }
     fn desk_ui(&mut self, ui: &mut Ui) {
+        let colors = palette(ui.visuals().dark_mode);
         let short = self.layout.actual.y < 390.;
         if short {
             ui.spacing_mut().item_spacing.y = 5.;
@@ -557,15 +576,21 @@ impl Desk {
             ),
             EntryMode::Ask => (
                 "Why does rain smell good?",
-                if self.mode == 0 {
+                if approvals(&self.prefs, self.mode != 0) {
+                    "Review your question before sending."
+                } else if self.mode == 0 {
                     "Ask Qwen on this device."
                 } else {
-                    "F9 sends your question to the selected model."
+                    "Send your question to the selected model server."
                 },
             ),
             EntryMode::Screen => (
                 "Find the search box",
-                "Review screen sharing and proposed clicks or typing.",
+                if approvals(&self.prefs, true) {
+                    "Review screen sharing and proposed clicks or typing."
+                } else {
+                    "Screen sharing, clicks and typing won’t ask first."
+                },
             ),
         };
         ui.horizontal(|ui| {
@@ -596,28 +621,35 @@ impl Desk {
                 }
             }
         });
-        if !short {
-            ui.label(RichText::new(help).size(12.).color(DIM));
+        if !short || self.entry_mode == EntryMode::Screen {
+            ui.label(RichText::new(help).size(12.).color(colors.dim));
             ui.add_space(6.);
         }
         let message = if !self.preview.is_empty() {
             self.preview.clone()
         } else if !self.response.is_empty() {
-            let count = (self.reply_at.elapsed().as_secs_f32() * 120.) as usize + 1;
-            if self.motion() && count < self.response.chars().count() {
-                ui.ctx().request_repaint();
-                self.response.chars().take(count).collect()
-            } else {
-                self.response.clone()
-            }
+            self.response.clone()
         } else if !self.notice.is_empty() {
             self.notice.clone()
         } else {
-            "Type “open” followed by an app name, or try “show grid” to point at a spot.".into()
+            match self.entry_mode {
+                EntryMode::Command => {
+                    "Type “show grid” to point at a spot, or “open” followed by an app name."
+                }
+                EntryMode::Ask => "Ask a question without sharing your screen.",
+                EntryMode::Screen => {
+                    if approvals(&self.prefs, true) {
+                        "You’ll review screen sharing before the task starts."
+                    } else {
+                        "Sending shares your screen and allows the model to click and type."
+                    }
+                }
+            }
+            .into()
         };
         egui::Frame::new()
             .corner_radius(18)
-            .fill(FOAM)
+            .fill(colors.foam)
             .inner_margin(if short { 8 } else { 14 })
             .show(ui, |ui| {
                 ui.set_min_size(vec2(ui.available_width(), if short { 35. } else { 71. }));
@@ -630,14 +662,15 @@ impl Desk {
                         .max_height(if short { 40. } else { 82. })
                         .stick_to_bottom(!self.preview.is_empty())
                         .show(ui, |ui| {
-                            ui.label(RichText::new(message).size(15.).color(INK));
+                            ui.label(RichText::new(message).size(15.).color(colors.ink));
                         });
                 });
             });
         ui.add_space(if short { 3. } else { 10. });
         ui.horizontal_wrapped(|ui| {
-            if pill(ui, "Settings", true).clicked() {
-                self.end_voice();
+            if pill(ui, "Settings", false).clicked() {
+                self.stop();
+                self.notice.clear();
                 self.page = Page::Settings;
             }
             if pill(
@@ -665,6 +698,184 @@ impl Desk {
             }
         });
     }
+    fn preference_options(&mut self, ui: &mut Ui, setup: bool) -> bool {
+        let colors = palette(ui.visuals().dark_mode);
+        let mut changed = false;
+        let widgets = &mut ui.visuals_mut().widgets;
+        for widget in [
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+        ] {
+            widget.corner_radius = egui::CornerRadius::same(4);
+            widget.bg_stroke = Stroke::new(1_f32, colors.dim);
+            widget.fg_stroke = Stroke::new(1.6_f32, colors.ink);
+        }
+        ui.horizontal(|ui| {
+            ui.label("Talk button");
+            egui::ComboBox::from_id_salt("binding")
+                .width(150.)
+                .selected_text(self.button())
+                .show_ui(ui, |ui| {
+                    for name in input::BUTTONS {
+                        if ui.selectable_label(self.button() == *name, *name).clicked() {
+                            if !setup {
+                                self.stop();
+                            }
+                            self.prefs["talk_key"] = json!(name);
+                            self.binding.lock().unwrap().0 = name.to_string();
+                            changed = true;
+                        }
+                    }
+                });
+        });
+
+        let mut functions = self.prefs["function_keys"] == true;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Approve / stop");
+            if ui
+                .selectable_value(&mut functions, false, "Ctrl+Space / Esc")
+                .changed()
+                || ui
+                    .selectable_value(&mut functions, true, "F9 / F10")
+                    .changed()
+            {
+                self.prefs["function_keys"] = json!(functions);
+                self.binding.lock().unwrap().1 = functions;
+                changed = true;
+            }
+        });
+        for (key, label, default) in [
+            ("dark_mode", "Dark mode", false),
+            ("listen_on_start", "Listen when Canopy opens", true),
+            ("read_aloud", "Read replies aloud", true),
+            ("motion", "Smooth pointer and animations", true),
+            ("pointer", "Pointer commands only", false),
+            ("review_voice", "Ask before routine actions", false),
+            ("review_sensitive", "Ask before sensitive actions", true),
+        ] {
+            if setup && key == "pointer" {
+                continue;
+            }
+            let mut value = self.prefs[key].as_bool().unwrap_or(default);
+            if ui
+                .checkbox(&mut value, RichText::new(label).size(15.))
+                .changed()
+            {
+                if !setup {
+                    self.stop();
+                    self.notice.clear();
+                }
+                self.prefs[key] = json!(value);
+                changed = true;
+            }
+            if key == "listen_on_start" {
+                ui.label(RichText::new("No wake word. Nearby speech can trigger actions. Say “stop” or press Esc to stop listening.").color(colors.dim));
+            }
+            if key == "read_aloud" && setup {
+                ui.label(RichText::new("In continuous mode, say “stop talking” to silence a reply and keep listening.").color(colors.dim));
+            }
+            if key == "motion" {
+                ui.label(RichText::new("The click ripple briefly uses the pixels around the target on this device.").color(colors.dim));
+            }
+        }
+        ui.label(RichText::new("Sensitive actions include sharing your screen, sending questions to a server and letting a model click, type or press keys.").color(colors.dim));
+        if setup {
+            ui.label(
+                RichText::new(
+                    "While listening, Canopy accepts “approve” or “skip” from anyone nearby.",
+                )
+                .color(colors.dim),
+            );
+        }
+        changed
+    }
+
+    fn welcome_ui(&mut self, ui: &mut Ui) {
+        let replay = self.prefs["setup_done"] == true;
+        let colors = palette(ui.visuals().dark_mode);
+        let finish = if replay {
+            "Done"
+        } else if self.prefs["listen_on_start"] == false {
+            "Open Canopy"
+        } else {
+            "Start listening"
+        };
+        egui::ScrollArea::vertical().id_salt(("setup",self.tutorial)).auto_shrink([false,true]).show(ui,|ui|{
+            ui.spacing_mut().item_spacing.y=6.;
+            if let Some(step)=self.tutorial{
+                ui.label(RichText::new("Practice with your mouse   ·   Mic off").strong().color(colors.dim));
+                let (title,instruction)=match step {
+                    0=>("1   “Show grid”","Say “show grid” to divide your screen into nine boxes. The star is in box 5. Say “zoom five” to get closer."),
+                    1=>("2   “Click two”","Box 5 now has its own nine boxes. The star is in the top middle. Say “click two” to click it."),
+                    _=>("3   Where the click lands","5 → 2   You zoomed into box 5 and clicked the center of box 2 inside it. The star marks the click."),
+                };
+                ui.label(RichText::new(title).size(23.).strong());
+                ui.add_sized([ui.available_width(),62.],egui::Label::new(RichText::new(instruction).size(16.)).wrap());
+                ui.add_space(5.);
+                let (rect,response)=ui.allocate_exact_size(vec2(ui.available_width(),216.),Sense::click());
+                let painter=ui.painter();
+                let cell=|r:Rect,n:usize| {
+                    let size=r.size()/3.;
+                    Rect::from_min_size(r.min+vec2(((n-1)%3) as f32*size.x, ((n-1)/3) as f32*size.y),size)
+                };
+                let goal=if step==1 {2} else {5};
+                for n in 1..=9{
+                    let r=cell(rect,n).shrink(2.);
+                    painter.rect_filled(r,10, if n==goal {colors.mint} else {colors.foam});
+                    if step==2 && n==5 {continue;}
+                    painter.text(r.min+vec2(10.,7.),Align2::LEFT_TOP,n,FontId::proportional(16.),colors.ink);
+                }
+                let inner=cell(rect,5);
+                if step==2{
+                    for n in 1..=9 {
+                        painter.rect_stroke(cell(inner,n).shrink(2.),4,(1.,colors.dim),egui::StrokeKind::Inside);
+                    }
+                }
+                let star=cell(if step==1 {rect} else {inner},2).center();
+                painter.circle_filled(star,11.,INK);
+                for i in 0..5 {
+                    let direction=Vec2::angled(-std::f32::consts::FRAC_PI_2+i as f32*std::f32::consts::TAU/5.);
+                    painter.line_segment([star,star+direction*6.],(3.5,Color::from_rgb(255,221,127)));
+                }
+                ui.add_space(6.);
+                if step<2 {
+                    let practice=if step==0 {"Zoom five"} else {"Click two"};
+                    ui.label(format!("Select box {goal} or use the button below. Practice stays inside this window."));
+                    let hit=response.clicked() && response.interact_pointer_pos().is_some_and(|pos| cell(rect,goal).contains(pos));
+                    ui.horizontal_wrapped(|ui|{
+                        if pill(ui,practice,true).clicked() || hit {self.tutorial=Some(step+1);}
+                        if pill(ui,"Back",false).clicked(){
+                            if replay && step==0 {self.finish_setup();} else {self.tutorial=step.checked_sub(1);}
+                        }
+                        if pill(ui,if replay {"Done"} else if self.prefs["listen_on_start"]==false {"Skip · Open Canopy"} else {"Skip · Start listening"},false).clicked(){self.finish_setup();}
+                    });
+                }else{
+                    ui.label("Say “move two” to point without clicking. Say “hide grid” to cancel, or “show grid” to start over.");
+                    ui.horizontal_wrapped(|ui|{
+                        if pill(ui,finish,true).clicked(){self.finish_setup();}
+                        if pill(ui,"Try again",false).clicked(){self.tutorial=Some(0);}
+                        if !replay && pill(ui,"Settings",false).clicked(){self.tutorial=None;}
+                    });
+                }
+            }else{
+                ui.horizontal(|ui|{
+                    let (face,_)=ui.allocate_exact_size(Vec2::splat(60.),Sense::hover());
+                    pointer_friend(ui,face,false,false,0.,false);
+                    ui.vertical(|ui|{
+                        ui.label(RichText::new("Welcome to Canopy").size(23.).strong());
+                        ui.label(RichText::new("Your mic stays off until you finish setup.").color(colors.dim));
+                    });
+                });
+                self.preference_options(ui,true);
+                ui.add_space(6.);
+                ui.horizontal_wrapped(|ui|{
+                    if pill(ui,"Try the grid",true).clicked(){self.tutorial=Some(0);}
+                    if pill(ui,&format!("Skip tutorial · {finish}"),false).clicked(){self.finish_setup();}
+                });
+            }
+        });
+    }
     fn settings_ui(&mut self, ui: &mut Ui) {
         let mut change = false;
         ui.add_space(8.);
@@ -677,77 +888,138 @@ impl Desk {
             });
         });
         ui.add_space(12.);
-        egui::ScrollArea::vertical().max_height(ui.available_height()-8.).show(ui,|ui|{
-            ui.horizontal(|ui|{
-                ui.label("Talk button");
-                egui::ComboBox::from_id_salt("binding").width(150.).selected_text(self.button()).show_ui(ui,|ui|{
-                    for name in input::BUTTONS{
-                        if ui.selectable_label(self.button()==*name,*name).clicked(){
-                            self.stop();self.prefs["talk_key"]=json!(name);*self.binding.lock().unwrap()=name.to_string();change=true;
+        egui::ScrollArea::vertical()
+            .max_height(ui.available_height() - 8.)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (value, name) in [
+                        ("hold", "Hold"),
+                        ("tap", "Tap once"),
+                        ("continuous", "Continuous"),
+                    ] {
+                        let selected = self.prefs["activation"] == value
+                            || (self.prefs["activation"].is_null() && value == "hold");
+                        if ui.selectable_label(selected, name).clicked() {
+                            self.stop();
+                            self.prefs["activation"] = json!(value);
+                            change = true;
                         }
                     }
                 });
-            });
-            ui.horizontal(|ui|{
-                for (value,name) in [("hold","Hold"),("tap","Tap once"),("continuous","Continuous")]{
-                    let selected=self.prefs["activation"]==value || (self.prefs["activation"].is_null()&&value=="hold");
-                    if ui.selectable_label(selected,name).clicked(){self.stop();self.prefs["activation"]=json!(value);change=true;}
+                change |= self.preference_options(ui, false);
+                if pill(ui, "Practice the grid", false).clicked() {
+                    self.stop();
+                    self.tutorial = Some(0);
+                    self.page = Page::Welcome;
                 }
-            });
-            ui.label(RichText::new("F10 stops listening. Nearby speech can trigger actions. Changes to launch listening apply the next time you open Canopy.").small().color(DIM));
-            for (key,name,default) in [("listen_on_start","Listen when Canopy opens",true),("pointer","Pointer commands only",false),("review_voice","Review spoken actions and every screen step",false),("motion","Smooth pointer and animations",true),("read_aloud","Read replies aloud",true)]{
-                let mut flag=self.prefs[key].as_bool().unwrap_or(default);
-                if ui.checkbox(&mut flag,name).changed(){
-                    if key=="pointer" || (key=="read_aloud" && self.speaking){self.stop();}
-                    self.prefs[key]=json!(flag);change=true;
+                ui.add_space(8.);
+                ui.label(RichText::new("Questions and vision").strong());
+                let modes = ["On this device", "Local server", "Hosted API"];
+                let old = self.mode;
+                egui::ComboBox::from_id_salt("api")
+                    .selected_text(modes[self.mode])
+                    .show_ui(ui, |ui| {
+                        for (i, name) in modes.iter().enumerate() {
+                            ui.selectable_value(&mut self.mode, i, *name);
+                        }
+                    });
+                if old != self.mode {
+                    self.stop();
+                    self.custom = model::Api {
+                        url: if self.mode == 1 {
+                            "http://127.0.0.1:11434/v1"
+                        } else {
+                            "https://api.openai.com/v1"
+                        }
+                        .into(),
+                        name: if self.mode == 1 {
+                            "gemma3:4b"
+                        } else {
+                            "gpt-4.1-mini"
+                        }
+                        .into(),
+                        token: String::new(),
+                    };
                 }
-            }
-            ui.add_space(8.);
-            ui.label(RichText::new("Questions and vision").strong());
-            let modes=["On this device","Local server","Hosted API"];
-            let old=self.mode;
-            egui::ComboBox::from_id_salt("api").selected_text(modes[self.mode]).show_ui(ui,|ui|{
-                for (i,name) in modes.iter().enumerate(){ui.selectable_value(&mut self.mode,i,*name);}
-            });
-            if old!=self.mode{
-                self.stop();
-                self.custom=model::Api{url:if self.mode==1{"http://127.0.0.1:11434/v1"}else{"https://api.openai.com/v1"}.into(),
-                    name:if self.mode==1{"gemma3:4b"}else{"gpt-4.1-mini"}.into(),token:String::new()};
-            }
-            if self.mode==0{
-                let title=if self.busy{"Cancel"}else if self.warm{"Unload model"}else if self.ready{"Warm up Qwen"}else{"Download Qwen · 2.3 GB"};
-                if pill(ui,title,true).clicked(){
-                    if self.busy{self.stop();}
-                    else{
-                        self.stop();
-                        let engine=self.engine.clone();let stop=self.stop.clone();
-                        if self.warm{engine.lock().unwrap().close();self.warm=false;self.notice="Unloaded".into();}
-                        else if self.ready{self.notice="Starting Qwen…".into();self.job(move||{engine.lock().unwrap().start(&stop)?;Ok(Update::Warmed)});}
-                        else{
-                            self.notice="Preparing download…".into();
-                            let tx=self.tx.clone();let id=self.serial;
-                            self.job(move||{model::install(stop,|s|{let _=tx.send(JobResult(id,Update::Progress(s)));})?;Ok(Update::Installed)});
+                if self.mode == 0 {
+                    let title = if self.busy {
+                        "Cancel"
+                    } else if self.warm {
+                        "Unload model"
+                    } else if self.ready {
+                        "Warm up Qwen"
+                    } else {
+                        "Download Qwen · 2.3 GB"
+                    };
+                    if pill(ui, title, true).clicked() {
+                        if self.busy {
+                            self.stop();
+                        } else {
+                            self.stop();
+                            let engine = self.engine.clone();
+                            let stop = self.stop.clone();
+                            if self.warm {
+                                engine.lock().unwrap().close();
+                                self.warm = false;
+                                self.notice = "Unloaded".into();
+                            } else if self.ready {
+                                self.notice = "Starting Qwen…".into();
+                                self.job(move || {
+                                    engine.lock().unwrap().start(&stop)?;
+                                    Ok(Update::Warmed)
+                                });
+                            } else {
+                                self.notice = "Preparing download…".into();
+                                let tx = self.tx.clone();
+                                let id = self.serial;
+                                self.job(move || {
+                                    model::install(stop, |s| {
+                                        let _ = tx.send(JobResult(id, Update::Progress(s)));
+                                    })?;
+                                    Ok(Update::Installed)
+                                });
+                            }
                         }
                     }
+                } else {
+                    ui.label("API base URL");
+                    if ui.text_edit_singleline(&mut self.custom.url).changed() {
+                        self.custom.token.clear();
+                    }
+                    ui.label("Model");
+                    ui.text_edit_singleline(&mut self.custom.name);
+                    if self.mode == 2 {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.custom.token)
+                                .password(true)
+                                .hint_text("API key · this session only"),
+                        );
+                    }
                 }
-            }else{
-                ui.label("API base URL");
-                if ui.text_edit_singleline(&mut self.custom.url).changed(){self.custom.token.clear();}
-                ui.label("Model");ui.text_edit_singleline(&mut self.custom.name);
-                if self.mode==2{ui.add(egui::TextEdit::singleline(&mut self.custom.token).password(true).hint_text("API key · this session only"));}
-            }
-            ui.label(&self.notice);
-            if ui.add_enabled_ui(!self.busy, |ui| pill(ui,&format!("Refresh {} installed apps",self.catalog.len()),false)).inner.clicked(){
-                self.end_voice();
-                self.refresh_apps(None);
-            }
-        });
+                ui.label(&self.notice);
+                if ui
+                    .add_enabled_ui(!self.busy, |ui| {
+                        pill(
+                            ui,
+                            &format!("Refresh {} installed apps", self.catalog.len()),
+                            false,
+                        )
+                    })
+                    .inner
+                    .clicked()
+                {
+                    self.end_voice();
+                    self.refresh_apps(None);
+                }
+            });
         if change {
             self.persist();
         }
     }
     fn review_ui(&mut self, ui: &mut Ui) {
-        let buttons = if ui.available_width() < 352. {
+        let colors = palette(ui.visuals().dark_mode);
+        let selected = self.selected;
+        let buttons = if self.visual || ui.available_width() < 390. {
             110.
         } else {
             62.
@@ -761,13 +1033,20 @@ impl Desk {
                 if let Some(Approval::Launch(choices)) = &self.pending {
                     for (i, a) in choices.iter().enumerate() {
                         ui.selectable_value(&mut self.selected, i, &a.name);
-                        ui.label(RichText::new(a.path.to_string_lossy()).size(11.).color(DIM));
+                        ui.label(
+                            RichText::new(a.path.to_string_lossy())
+                                .size(11.)
+                                .color(colors.dim),
+                        );
                     }
                 }
             });
+        if selected != self.selected && self.controls {
+            self.listen_for_controls(true);
+        }
         ui.add_space(12.);
         ui.horizontal_wrapped(|ui| {
-            if pill(ui, "F9 Approve", true).clicked() {
+            if pill(ui, &format!("{} Approve", self.approval_key()), true).clicked() {
                 if let Err(e) = self.approve() {
                     self.notice = e.to_string();
                 }
@@ -778,10 +1057,10 @@ impl Desk {
             {
                 self.edit_request();
             }
-            if pill(ui, "Skip", false).clicked() {
+            if pill(ui, if self.visual { "Cancel task" } else { "Skip" }, false).clicked() {
                 self.dismiss();
             }
-            if pill(ui, "F10 Stop", false).clicked() {
+            if pill(ui, "Esc Stop", false).clicked() {
                 self.stop();
             }
         });
@@ -792,13 +1071,27 @@ impl eframe::App for Desk {
         [0.; 4]
     }
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        if self.previous.is_none() {
-            let mut visuals = egui::Visuals::light();
-            visuals.override_text_color = Some(INK);
-            visuals.selection.bg_fill = MINT;
-            visuals.extreme_bg_color = FOAM;
-            visuals.widgets.inactive.bg_fill = FOAM;
-            visuals.widgets.inactive.weak_bg_fill = FOAM;
+        let dark = self.prefs["dark_mode"] == true;
+        let colors = palette(dark);
+        if self.previous.is_none() || ctx.style().visuals.dark_mode != dark {
+            ctx.set_theme(if dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            });
+            let mut visuals = if dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            };
+            visuals.window_fill = colors.panel;
+            visuals.widgets.hovered.weak_bg_fill = colors.mint;
+            visuals.widgets.active.weak_bg_fill = colors.mint;
+            visuals.override_text_color = Some(colors.ink);
+            visuals.selection.bg_fill = colors.mint;
+            visuals.extreme_bg_color = colors.foam;
+            visuals.widgets.inactive.bg_fill = colors.foam;
+            visuals.widgets.inactive.weak_bg_fill = colors.foam;
             visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(12);
             visuals.widgets.active.corner_radius = egui::CornerRadius::same(12);
             visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(12);
@@ -816,6 +1109,7 @@ impl eframe::App for Desk {
             self.after_visual = false;
             self.visual = false;
             self.glide = None;
+            self.impact = None;
             self.capturing = false;
             self.overlay.restore_cursor();
             self.busy = false;
@@ -836,11 +1130,15 @@ impl eframe::App for Desk {
         }
         let corner = if compact { 40 } else { 28 };
         let panel = egui::Frame::new()
-            .fill(Color::from_rgba_unmultiplied(247, 253, 248, 247))
-            .stroke((1., Color::from_rgb(196, 224, 211)))
+            .fill(colors.panel)
+            .stroke((1., colors.border))
             .corner_radius(corner)
             .inner_margin(if compact { 7 } else { 17 });
         egui::CentralPanel::default().frame(panel).show(ctx, |ui| {
+            if self.page == Page::Welcome {
+                self.welcome_ui(ui);
+                return;
+            }
             self.header(ui, compact);
             if !compact {
                 match self.page {
@@ -856,7 +1154,11 @@ impl eframe::App for Desk {
                 }
             }
         });
-        let ms = if self.glide.is_some() || !self.queue.is_empty() {
+        if self.glide.is_some() || self.impact.is_some() {
+            ctx.request_repaint();
+            return;
+        }
+        let ms = if !self.queue.is_empty() || self.pending.is_some() {
             10
         } else if self.busy
             || self.after_visual
@@ -864,7 +1166,6 @@ impl eframe::App for Desk {
             || self.continuous
             || self.speaking
             || self.smoke
-            || self.ring.is_some()
         {
             35
         } else {

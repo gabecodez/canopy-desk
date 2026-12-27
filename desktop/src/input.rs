@@ -4,7 +4,15 @@ use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse};
 use serde_json::Value;
 use std::time::Instant;
 
+pub const DEFAULT_TALK: &str = if cfg!(target_os = "macos") {
+    "Right Option"
+} else {
+    "Right Ctrl"
+};
 pub const BUTTONS: &[&str] = &[
+    "Right Ctrl",
+    #[cfg(target_os = "macos")]
+    "Right Option",
     "F8",
     "F1",
     "F2",
@@ -23,7 +31,6 @@ pub const BUTTONS: &[&str] = &[
     "F18",
     "F19",
     "F20",
-    "Right Ctrl",
     "Right Shift",
     "Middle mouse",
     #[cfg(any(windows, target_os = "linux"))]
@@ -37,7 +44,32 @@ pub struct Keys {
     pub approve: bool,
     pub stop: bool,
 }
-pub fn poll(device: &DeviceState, name: &str) -> Keys {
+// Don't interpret the modifier in a shortcut as a request to listen.
+#[derive(Default)]
+pub struct Modifier {
+    since: Option<Instant>,
+    chord: bool,
+}
+impl Modifier {
+    fn update(&mut self, down: bool, alone: bool, now: Instant) -> bool {
+        if !down {
+            *self = Self::default();
+            return false;
+        }
+        self.chord |= !alone;
+        !self.chord
+            && now
+                .duration_since(*self.since.get_or_insert(now))
+                .as_millis()
+                >= 160
+    }
+}
+pub fn poll(
+    device: &DeviceState,
+    name: &str,
+    function_keys: bool,
+    modifier: &mut Modifier,
+) -> Keys {
     let keys = device.get_keys();
     let talk = match name {
         "Middle mouse" => device
@@ -52,14 +84,31 @@ pub fn poll(device: &DeviceState, name: &str) -> Keys {
         }
         #[cfg(target_os = "linux")]
         "Mouse side 1" | "Mouse side 2" => side_button(if name.ends_with('1') { 8 } else { 9 }),
-        "Right Ctrl" => keys.contains(&Keycode::RControl),
-        "Right Shift" => keys.contains(&Keycode::RShift),
+        "Right Ctrl" => modifier.update(
+            keys.contains(&Keycode::RControl),
+            keys.len() == 1,
+            Instant::now(),
+        ),
+        "Right Option" => modifier.update(
+            keys.contains(&Keycode::ROption),
+            keys.len() == 1,
+            Instant::now(),
+        ),
+        "Right Shift" => modifier.update(
+            keys.contains(&Keycode::RShift),
+            keys.len() == 1,
+            Instant::now(),
+        ),
         _ => name.parse::<Keycode>().is_ok_and(|key| keys.contains(&key)),
     };
     Keys {
         talk,
-        approve: keys.contains(&Keycode::F9),
-        stop: keys.contains(&Keycode::F10),
+        approve: if function_keys {
+            keys.len() == 1 && keys.contains(&Keycode::F9)
+        } else {
+            keys.len() == 2 && keys.contains(&Keycode::LControl) && keys.contains(&Keycode::Space)
+        },
+        stop: keys.contains(&Keycode::Escape) || (function_keys && keys.contains(&Keycode::F10)),
     }
 }
 #[cfg(target_os = "linux")]
@@ -96,12 +145,13 @@ pub struct Glide {
     pub start: Instant,
     pub click: Option<String>,
     pub animate: bool,
+    pub background: Option<crate::ripple::Ripple>,
 }
 impl Glide {
     pub fn point(&self) -> ((i32, i32), bool) {
         let dx = (self.to.0 - self.from.0) as f32;
         let dy = (self.to.1 - self.from.1) as f32;
-        let duration = (0.24 + dx.hypot(dy) / 4500.).min(0.60);
+        let duration = (0.30 + dx.hypot(dy) / 3800.).min(0.72);
         let t = if self.animate {
             (self.start.elapsed().as_secs_f32() / duration).min(1.)
         } else {
@@ -208,4 +258,21 @@ pub fn execute(input: &mut Enigo, step: &Value) -> Result<()> {
         _ => bail!("Unsupported action"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn typing_shortcut_cannot_rearm_modifier_until_release() {
+        let mut key = Modifier::default();
+        let now = Instant::now();
+        let later = now + std::time::Duration::from_millis(200);
+        assert!(!key.update(true, true, now));
+        assert!(!key.update(true, false, now));
+        assert!(!key.update(true, true, later));
+        assert!(!key.update(false, true, later));
+        assert!(!key.update(true, true, later));
+        assert!(key.update(true, true, later + std::time::Duration::from_millis(200)));
+    }
 }

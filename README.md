@@ -10,40 +10,55 @@ A floating voice and text control for your desktop, written in Rust. Every deskt
 | Mac with Apple Silicon | [Canopy-Mac-ARM64.zip](https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy-Mac-ARM64.zip) | Open the ZIP and move Canopy to Applications. |
 | Linux x64 X11 | [Canopy-Linux-x64.tar.gz](https://github.com/gabecodez/canopy-desk/releases/latest/download/Canopy-Linux-x64.tar.gz) | Extract the archive and run Canopy inside its folder. Keep the folder together. Run add-to-menu.sh for an optional launcher icon. |
 
-Preview builds. Windows is unsigned. macOS is ad-hoc signed and unnotarized. System security settings may prevent launch. Grant microphone access when prompted. On Mac also allow Accessibility and Input Monitoring, and Screen Recording for vision. Restart after permission changes. Use Fn with the shortcuts if your keyboard defaults to media controls. Linux requires X11 and libxkbcommon-x11. Wayland is unsupported.
+Preview builds. Windows is unsigned. macOS is ad-hoc signed and unnotarized. System security settings may prevent launch. Grant microphone access when prompted. On Mac also allow Accessibility and Input Monitoring, and Screen Recording for vision. Restart after permission changes. If the Mac app cannot start, grant Accessibility and Input Monitoring in System Settings and reopen it. Linux requires X11 and libxkbcommon-x11. Wayland is unsupported.
 
-## First minute
+## First launch
 
-**Canopy starts listening on launch.** Recognition runs locally. Press **F10** to stop or click the character to toggle listening. To start with the microphone off next time, clear **Settings → Listen when Canopy opens**. An unknown command or a pause leaves the session on. Listening pauses during approval and while Canopy speaks or acts. Click again, say **stop** between commands or press **F10** to stop. There is no wake word. Nearby speech can trigger actions. A microphone failure ends the session.
+On first launch, including after an upgrade to 0.8, select your shortcuts, appearance, audio and approval preferences. The microphone stays off during setup and grid practice. **Listen when Canopy opens** is selected by default. Choose **Start listening** to begin, or clear that setting and choose **Open Canopy**. Your choices are saved on this device.
 
-**Want to check what Canopy heard?** The floating panel previews speech as you talk. Open the full panel to see longer phrases. In Settings, turn on **Review spoken actions and every screen step** to confirm commands like clicks, keystrokes and dictation. Stop and cancel still work immediately. Use **Edit** to fix a misheard request before sending it again. The keyboard button also opens a missed command for editing when there is no unsent draft.
+**There is no wake word.** Nearby speech can trigger actions and approve a pending request. Click the pointer button to toggle continuous listening. Say **stop** or press **Esc** to stop listening and cancel remaining work. In continuous mode, **stop talking** interrupts a spoken reply while leaving listening on. Use **Esc** during a short action or if the microphone is unavailable. Stopping cannot undo a click or recall sent data.
 
-**Prefer to type?** Click the keyboard beside the character. Choose **Command** and type a request such as “open LibreOffice” or “find a blue umbrella on Amazon”. Press Enter or click **Send**. Typing stops listening. An unrecognized command stays in the field so you can edit it. For shortcuts or dictation, switch to the target app within 1.8 seconds. You can type “show grid”, then “zoom 5”, then “move 2” as separate commands.
+| Action | Default |
+| --- | --- |
+| Talk once after stopping continuous listening | Hold **Right Ctrl** on Linux or Windows, **Right Option** on Mac. Wait for Listening, speak and release. |
+| Approve the current prompt | Say **approve** while the review microphone is on, click **Approve** or press **Left Ctrl+Space**. |
+| Skip a request | Say **skip** during review, or click **Skip**. Skipping a model step ends that task. |
+| Stop | **Esc** or **stop** while listening. |
 
-Choose **Ask** for a question or **Screen task** for a direction such as “find the search box”. On-device questions run directly. Questions to a separate server and all screen sharing require approval.
+Use **… → Settings** to change the talk button, select Hold, Tap once or Continuous, or switch approval and stop to **F9 / F10**. Esc remains available. Other apps or the operating system can use the same shortcuts. On X11, Canopy reserves the approval shortcut only during review when available. If a shortcut conflicts, use the on-screen button or voice. Held commands time out after 30 seconds. **Pointer commands only** limits speech to pointing, scrolling, marks and stopping.
 
-The panel stays on top and briefly hides for approved screen captures. Drag the text area to move it. Use **…** to expand and **×** to return to the floating view. To speak one command at a time, first stop continuous listening with F10, then hold F8.
+## Point with the grid
 
-1. Focus a blank document. Hold F8, wait for **Listening**, say **type hello world**, then release.
-2. Hold F8 again and say **select all**. Direct commands execute immediately. F10 stops listening and cancels pending work.
-3. Say **show grid**, **zoom five**, then **move two**. Thin lines and numbered badges leave your desktop visible and clickable. The pointer character leaves the floating panel and guides the mouse to the target. A mint ring marks the landing spot. To skip the overlay, say **move five two** in one breath. Use two to four numbers to point at nested cells without clicking.
-4. Say **mark one** to remember the current pointer position. **Return one** points there again. Use slots one through nine. These are fixed positions, even when a window moves. **Clear marks** or quit to forget them.
+Choose **Settings → Practice the grid** to repeat the lesson without controlling other apps. In continuous mode, say each command separately. Wait for the lines to change before saying the next number.
 
-Open **Settings → Talk button** to choose a function key, right modifier or supported mouse button. The setting is saved on this device. F9 and F10 remain reserved. The button still performs its normal function in other apps, so choose an unused one. Settings offers **Hold**, **Tap once** and **Continuous** modes. **Pointer commands only** narrows speech to the grid, marks, clicks and scrolling. Turn it off for dictation and questions. Held commands time out after 30 seconds. Disable motion for instant movement. Some applications may still show their own system cursor during the animation.
+1. **Show grid** divides your screen into three rows numbered 1–3, 4–6 and 7–9 from left to right.
+2. **Zoom five** puts a new grid inside the middle box. Zoom again for a smaller target.
+3. **Click two** clicks the center of the new top-middle box. **Move two** points there without clicking. Either command closes the grid.
+4. **Hide grid** cancels. **Show grid** resets to the whole screen.
+
+Say **move five two** to point directly using two to four numbers. **Mark one** remembers the current position and **return one** moves there. Slots 1–9 store fixed positions until **clear marks** or quit.
+
+The pointer travels from the panel to the target. A click triggers a bounce and a brief ripple. The effect samples up to 172 × 172 screen points locally around the target, holds pixels in memory and never sends them to a model. On Mac it uses existing screen permission. Turn off **Smooth pointer and animations** for instant movement without sampling. Some programs can display their own cursor. Use the primary display.
+
+## Requests and approvals
+
+- **Ask before routine actions** starts off. Enable it to review direct clicks, typing, shortcuts, searches, app launches, local model questions and model movements. Uncertain instructions that would act without review are skipped. Grid display and zoom can still work after a recognition retry.
+- **Ask before sensitive actions** starts on. This covers sharing the desktop, questions sent to a separate server and model clicks, typing and keystrokes. Turning this off allows those actions without a Canopy prompt, including screen sharing with the selected hosted provider.
+- In continuous mode, Canopy listens for a response for up to 15 seconds per prompt. Say **approve** alone. If the microphone is off, press the talk button to start voice review. Unclear approvals leave the request pending. Choose **Edit** to correct a request.
+- Click the keyboard button to type. Choose **Command**, **Ask** or **Screen task**, then press Enter or click **Send**. Typing stops listening. For a direct typed shortcut or dictation, switch to the target app within 1.8 seconds. Drag the panel text to move it. Click **…** to expand and **×** to collapse.
 
 ## Local requests
 
-- **What time is it**, **what day is it** and **what can you do** work offline out of the box. The pointer character speaks replies with a local voice. Turn off **Read replies aloud** for private or quiet use. F10 interrupts playback.
-- **Open LibreOffice**, **launch Firefox** or say **open** followed by another installed app’s name. Canopy matches shortcuts in the Windows Start menu, macOS applications and Linux desktop entries. Linux uses the system gio command. One exact match opens directly. For uncertain or partial matches, or multiple installations, check the name and path, then press **F9**. Canopy never treats an app name as a shell command.
-- **Select everything then copy it** runs directly in the focused app. Chains involving paste or save require F9. Chains support up to four editing, navigation or scrolling actions. A phrase beginning with **type** stays literal.
+- **What time is it**, **what day is it** and **what can you do** work offline. Turn off **Read replies aloud** for silent replies.
+- Say **open** followed by the installed app’s name. One exact match opens directly by default. For partial or multiple matches use the full name, or turn on routine approval to pick an app.
+- **Select everything then copy it** runs in the focused app. You can chain up to four editing, navigation or scrolling actions. A phrase beginning with **type** stays literal.
 - **Scroll down three times** accepts counts from one to nine.
-- Canopy retries missed short commands in memory with a smaller vocabulary and asks for confirmation before acting on a recovered instruction. Check uncertain dictation before approving it.
 
 ## Questions and searches
 
-- **Search YouTube for cooking lessons**, **find libraries on maps** and **search Wikipedia for oak trees** open the selected site. Spoken searches ask before opening a browser. A typed search opens when you send it. **Search for** uses Google.
+- **Search YouTube for cooking lessons**, **find libraries on maps** and **search Wikipedia for oak trees** open the selected site. Both typed and spoken searches open directly unless routine approval is on. **Search for** uses Google.
 - **Find an umbrella on Amazon that is blue** searches for “blue umbrella” on Amazon.com. It does not purchase anything. This search needs no model.
-- **Ask why does it rain** sends only the question to the selected model. External servers require F9 approval. The reply is text only and cannot run commands. Use the **ask** prefix for arbitrary questions.
+- **Ask why does it rain** sends only the question to the selected model. Separate servers ask for approval by default. The reply is text only and cannot run commands. Use the **ask** prefix for arbitrary questions.
 
 ## Visual assistance
 
@@ -51,7 +66,7 @@ Open **Settings → Talk button** to choose a function key, right modifier or su
 - **Local server** connects to your own loopback Chat Completions endpoint, including Ollama. Ensure your server processes requests locally.
 - **Hosted API** uses an HTTPS vision provider and a session-only key. Only this mode requires a provider account. Check the endpoint and costs.
 
-Say **assist find the search box**. F9 approves sharing the desktop, goal and action history with your selected model for up to 12 rounds. Movement, scrolling and waiting can proceed under that approval. Proposed clicks, typing and keyboard actions still require F9. Enable **Review spoken actions and every screen step** to review every step. A ring marks the proposed pointer target before the cursor moves. Use **Edit** to revise the goal and request fresh screen access, or press your talk button during a proposal to cancel it and start a new request. Check focus and pointer location before approving. Models can misread screens. Avoid terminals, password prompts and private notifications. F10 cannot undo past actions or recall requests. Use a single display. On X11, capture can include all monitors in the same desktop.
+Say **assist find the search box**. A task shares the desktop, goal and action history with the selected model for up to 12 rounds. The panel briefly hides during captures. By default, movement, scrolling and waiting can proceed after sharing is approved. Clicks, typing and keystrokes prompt separately. A ring marks proposed pointer targets before review. Enable both approval switches to check every step. Check focus and pointer location before approving. Models can misread screens. Avoid terminals, password prompts and private notifications. On X11, a screen task can capture all monitors on the same desktop.
 
 The optional model files live in the .canopy-desk/vision-b13638 folder inside your home folder. Close the app before deleting that folder to reclaim space.
 

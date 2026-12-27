@@ -93,6 +93,7 @@ fn single(s: &str) -> Option<Value> {
         "scroll the page down" | "page down" => "scroll down",
         "scroll the page up" | "page up" => "scroll up",
         "stop listening" | "never mind" => "stop",
+        "stop speaking" => "stop talking",
         "single click" | "left click" => "click",
         "clear all marks" => "clear marks",
         _ => s,
@@ -102,6 +103,7 @@ fn single(s: &str) -> Option<Value> {
         "show grid"
             | "hide grid"
             | "stop"
+            | "stop talking"
             | "cancel"
             | "click"
             | "double click"

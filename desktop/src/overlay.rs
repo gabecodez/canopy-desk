@@ -1,11 +1,15 @@
 //! The grid has no fill and no input region. X11 uses shaped windows, so the
 //! screen is visible even with a non-compositing window manager.
+use crate::ripple::Ripple;
 use anyhow::Result;
 use eframe::egui;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Area(pub i32, pub i32, pub i32, pub i32);
 impl Area {
+    pub fn contains(self, (x, y): (i32, i32)) -> bool {
+        (self.0..self.0 + self.2).contains(&x) && (self.1..self.1 + self.3).contains(&y)
+    }
     pub fn cell(self, n: u64) -> Self {
         let Self(x, y, w, h) = self;
         let i = n as i32 - 1;
@@ -167,6 +171,9 @@ mod native {
         grid: Option<(Area, u32, u32)>,
         bubble: Option<(u32, u32)>,
         cursor: Option<(u32, u32)>,
+        wave: Option<(u32, u32)>,
+        approval: Option<(u8, ModMask)>,
+        wait_release: bool,
         can_hide: bool,
         hidden: bool,
     }
@@ -185,9 +192,83 @@ mod native {
                 grid: None,
                 bubble: None,
                 cursor: None,
+                wave: None,
+                approval: None,
+                wait_release: false,
                 can_hide,
                 hidden: false,
             })
+        }
+        // A passive grab consumes only the approval shortcut, only during a
+        // review. Polling alone would also trigger the focused program's action.
+        pub fn approval_key(&mut self, pending: bool, functions: bool) -> Result<bool> {
+            let c = &self.c;
+            let locks = [
+                ModMask::default(),
+                ModMask::LOCK,
+                ModMask::M2,
+                ModMask::LOCK | ModMask::M2,
+            ];
+            if !pending {
+                if let Some((code, modifier)) = self.approval.take() {
+                    for lock in locks {
+                        c.ungrab_key(code, self.root, modifier | lock)?;
+                    }
+                    c.flush()?;
+                }
+            }
+            let down = |code: u8| -> Result<bool> {
+                let bits = c.query_keymap()?.reply()?.keys;
+                Ok(bits[code as usize / 8] & (1 << (code % 8)) != 0)
+            };
+            let mut pressed = false;
+            while let Some(event) = c.poll_for_event()? {
+                if let x11rb::protocol::Event::KeyPress(key) = event {
+                    pressed |= !self.wait_release
+                        && self.approval.is_some_and(|(code, _)| key.detail == code)
+                        && key.response_type & 0x80 == 0;
+                }
+            }
+            if pending && self.approval.is_none() {
+                let first = c.setup().min_keycode;
+                let map = c
+                    .get_keyboard_mapping(first, c.setup().max_keycode - first + 1)?
+                    .reply()?;
+                let symbol = if functions { 0xffc6 } else { 0x20 }; // F9 or space
+                if let Some(index) = map
+                    .keysyms
+                    .chunks(map.keysyms_per_keycode as usize)
+                    .position(|row| row.first() == Some(&symbol))
+                {
+                    let code = first + index as u8;
+                    let modifier = if functions {
+                        ModMask::default()
+                    } else {
+                        ModMask::CONTROL
+                    };
+                    for lock in locks {
+                        // In case of a conflict, leave that shortcut to its owner.
+                        let _ = c
+                            .grab_key(
+                                false,
+                                self.root,
+                                modifier | lock,
+                                code,
+                                GrabMode::ASYNC,
+                                GrabMode::ASYNC,
+                            )?
+                            .check();
+                    }
+                    self.wait_release = down(code)?;
+                    self.approval = Some((code, modifier));
+                }
+            }
+            if let Some((code, _)) = self.approval {
+                if self.wait_release {
+                    self.wait_release = down(code)?;
+                }
+            }
+            Ok(pressed)
         }
         fn window(
             &self,
@@ -264,13 +345,104 @@ mod native {
             }
         }
 
+        pub fn sample(&self, point: (i32, i32), screen: Area) -> Ripple {
+            let area @ Area(x, y, w, h) = Ripple::bounds(point, screen);
+            let mut pixels = self
+                .c
+                .get_image(
+                    ImageFormat::Z_PIXMAP,
+                    self.root,
+                    x as _,
+                    y as _,
+                    w as _,
+                    h as _,
+                    u32::MAX,
+                )
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .filter(|image| image.depth == 24 && image.data.len() == (w * h * 4) as usize)
+                .map(|image| image.data)
+                .unwrap_or_default();
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+            Ripple::new(point, area, pixels)
+        }
+
+        fn wave(&mut self, impact: Option<&Ripple>) -> Result<()> {
+            let Some(wave) = impact else {
+                if let Some((id, pix)) = self.wave.take() {
+                    self.remove(id, pix)?;
+                }
+                return Ok(());
+            };
+            let Area(_, _, w, h) = wave.area;
+            let mut frame = wave.frame(wave.phase());
+            let mut mask = Vec::with_capacity(h as usize * 2);
+            for (y, row) in frame.chunks_exact_mut(w as usize * 4).enumerate() {
+                let mut start = None;
+                for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    pixel.swap(0, 2);
+                    if pixel[3] != 0 {
+                        start.get_or_insert(x);
+                    } else if let Some(left) = start.take() {
+                        mask.push(rect(left as _, y as _, (x - left) as _, 1));
+                    }
+                }
+                if let Some(left) = start {
+                    mask.push(rect(left as _, y as _, w - left as i32, 1));
+                }
+            }
+            if self.wave.is_none() {
+                self.wave = Some(self.window(wave.area, &[], &[])?);
+            }
+            let (id, pix) = self.wave.unwrap();
+            let c = &self.c;
+            let gc = c.generate_id()?;
+            c.create_gc(gc, pix, &CreateGCAux::new())?;
+            c.put_image(
+                ImageFormat::Z_PIXMAP,
+                pix,
+                gc,
+                w as _,
+                h as _,
+                0,
+                0,
+                0,
+                24,
+                &frame,
+            )?;
+            c.free_gc(gc)?;
+            shape::rectangles(
+                c,
+                SO::SET,
+                SK::BOUNDING,
+                ClipOrdering::UNSORTED,
+                id,
+                0,
+                0,
+                &mask,
+            )?;
+            c.clear_area(false, id, 0, 0, 0, 0)?;
+            Ok(())
+        }
         pub fn show(
             &mut self,
             _: &egui::Context,
             grid: Option<Area>,
             pointer: Option<(i32, i32)>,
             traveling: Option<(i32, i32)>,
+            impact: Option<&Ripple>,
         ) -> Result<()> {
+            if self
+                .c
+                .setup()
+                .roots
+                .iter()
+                .any(|screen| screen.root == self.root && screen.root_depth == 24)
+            {
+                self.wave(impact)?;
+            }
             if let Some((x, y)) = traveling {
                 if self.cursor.is_none() {
                     let (mut mask, mut light) = (vec![], vec![]);
@@ -387,6 +559,7 @@ pub use native::{clip, Overlay};
 #[cfg(not(target_os = "linux"))]
 #[derive(Default)]
 pub struct Overlay {
+    texture: Option<egui::TextureHandle>,
     #[cfg(any(target_os = "macos", windows))]
     hidden: bool,
 }
@@ -402,6 +575,7 @@ extern "system" {
 #[cfg(target_os = "macos")]
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
+    fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGMainDisplayID() -> u32;
     fn CGDisplayHideCursor(display: u32) -> i32;
     fn CGDisplayShowCursor(display: u32) -> i32;
@@ -430,12 +604,44 @@ impl Overlay {
             self.hidden = false;
         }
     }
+    pub fn sample(&self, point: (i32, i32), screen: Area) -> Ripple {
+        let area @ Area(x, y, w, h) = Ripple::bounds(point, screen);
+        #[cfg(target_os = "macos")]
+        if !unsafe { CGPreflightScreenCaptureAccess() } {
+            return Ripple::new(point, area, Vec::new());
+        }
+        let pixels = screenshots::Screen::all()
+            .ok()
+            .and_then(|screens| screens.into_iter().find(|s| s.display_info.is_primary))
+            .and_then(|screen| {
+                #[cfg(windows)]
+                let image = screen.capture_area_ignore_area_check(x, y, w as u32, h as u32);
+                #[cfg(not(windows))]
+                let image = screen.capture_area(x, y, w as u32, h as u32);
+                image.ok()
+            })
+            .and_then(|shot| {
+                image::RgbaImage::from_raw(shot.width(), shot.height(), shot.into_raw())
+            })
+            .map(|shot| {
+                image::imageops::resize(
+                    &shot,
+                    w as u32,
+                    h as u32,
+                    image::imageops::FilterType::Nearest,
+                )
+                .into_raw()
+            })
+            .unwrap_or_default();
+        Ripple::new(point, area, pixels)
+    }
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         grid: Option<Area>,
         pointer: Option<(i32, i32)>,
         traveling: Option<(i32, i32)>,
+        impact: Option<&Ripple>,
     ) -> Result<()> {
         use egui::*;
         #[cfg(any(target_os = "macos", windows))]
@@ -453,6 +659,9 @@ impl Overlay {
             }
         } else if traveling.is_none() {
             self.restore_cursor();
+        }
+        if impact.is_none() {
+            self.texture = None;
         }
         if grid.is_none() && pointer.is_none() && traveling.is_none() {
             return Ok(());
@@ -507,6 +716,28 @@ impl Overlay {
                         );
                     }
                 }
+                if let Some(wave) = impact {
+                    let Area(x, y, w, h) = wave.area;
+                    let pixels = wave.frame(wave.phase());
+                    let image =
+                        ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &pixels);
+                    let texture = if let Some(texture) = self.texture.as_mut() {
+                        texture.set(image, TextureOptions::LINEAR);
+                        texture
+                    } else {
+                        self.texture.insert(ctx.load_texture(
+                            "ripple",
+                            image,
+                            TextureOptions::LINEAR,
+                        ))
+                    };
+                    p.image(
+                        texture.id(),
+                        Rect::from_min_max(pos(x, y), pos(x + w, y + h)),
+                        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                        Color32::WHITE,
+                    );
+                }
                 if let Some((x, y)) = traveling {
                     let tip = pos(x, y);
                     cursor_runs(|x, y, w, bright| {
@@ -547,6 +778,10 @@ mod tests {
     #[test]
     fn precise_grid() {
         let a = Area(0, 0, 1366, 768);
+        assert!(!a.contains((-200, 0)));
+        assert!(!a.contains((1600, 200)));
+        assert!(!a.contains((100, 768)));
+        assert!(a.contains((1365, 767)));
         assert_eq!(a.cell(9).0 + a.cell(9).2, 1366);
         assert_eq!(a.cell(5).cell(2).center(), (682, 298));
     }

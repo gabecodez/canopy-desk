@@ -55,6 +55,7 @@ const POINTER: &[&str] = &[
     "scroll up",
     "scroll down",
     "stop",
+    "stop talking",
     "cancel",
     "[unk]",
 ];
@@ -62,8 +63,12 @@ const POINTER: &[&str] = &[
 // Never let its guesses end a hands-free session.
 fn can_recover(candidate: &str) -> bool {
     !candidate.contains("[unk]")
-        && commands::route(candidate)
-            .is_some_and(|s| !matches!(s["action"].as_str(), Some("stop" | "cancel")))
+        && commands::route(candidate).is_some_and(|s| {
+            !matches!(
+                s["action"].as_str(),
+                Some("stop" | "stop talking" | "cancel")
+            )
+        })
 }
 
 fn speech_name(name: &str) -> String {
@@ -97,19 +102,53 @@ impl Control {
         self.stop.store(true, Relaxed);
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoiceControl {
+    Approve,
+    Skip,
+    Stop,
+    Quiet,
+}
+
+// Never derive approval from a partial transcript or command recovery.
+// A second decoder also checks the same audio for negations and extra words.
+fn standalone_approve(data: &Value, minimum: f64) -> bool {
+    data["text"] == "approve"
+        && matches!(data["result"].as_array().map(Vec::as_slice),Some([word]) if word["word"]=="approve" && word["conf"].as_f64().is_some_and(|c| c>=minimum))
+}
+fn voice_control(data: &Value, reviewing: bool) -> Option<VoiceControl> {
+    match data["text"].as_str()?.trim() {
+        "stop" | "stop listening" | "cancel" => Some(VoiceControl::Stop),
+        "stop talking" | "stop speaking" => Some(VoiceControl::Quiet),
+        "skip" if reviewing => Some(VoiceControl::Skip),
+        "approve" if reviewing => {
+            let [word] = data["result"].as_array()?.as_slice() else {
+                return None;
+            };
+            (word["word"] == "approve" && word["conf"].as_f64()? >= 0.85)
+                .then_some(VoiceControl::Approve)
+        }
+        _ => None,
+    }
+}
+
 pub enum Job {
     Listen {
         hold: bool,
         pointer: bool,
         apps: Arc<[crate::apps::App]>,
     },
-    Say(String),
+    Controls {
+        reviewing: bool,
+    },
+    Say(String, bool),
 }
 pub enum Event {
     Started,
     Preview(String),
     Heard(String, bool),
     Spoke,
+    Control(Option<VoiceControl>),
     Error(String),
 }
 pub struct Audio {
@@ -141,7 +180,12 @@ impl Audio {
                         } => b.listen(&control, hold, pointer, &apps, |event| {
                             let _ = events.send((id, event));
                         }),
-                        Job::Say(text) => b.speak(&control, &text).map(|_| Event::Spoke),
+                        Job::Controls { reviewing } => b
+                            .controls(&control, reviewing, None, || {
+                                let _ = events.send((id, Event::Started));
+                            })
+                            .map(Event::Control),
+                        Job::Say(text, monitor) => b.speak(&control, &text, monitor),
                     },
                 };
                 let _ = events.send((
@@ -512,36 +556,156 @@ impl Backend {
         }
         Ok(Event::Heard(text, uncertain))
     }
-    fn speak(&self, control: &Control, text: &str) -> Result<()> {
+    // Control listening never sends transcripts to the command router.
+    // During speech it runs beside playback and accepts interruptions only.
+    fn controls(
+        &self,
+        control: &Control,
+        reviewing: bool,
+        finished: Option<&AtomicBool>,
+        started: impl FnOnce(),
+    ) -> Result<Option<VoiceControl>> {
+        let stream = self.stream(true)?;
+        let rec = self.recognizer(stream.rate, None)?;
+        let (read, accept, result, partial): (Read, Accept, ResultFn, ResultFn) = unsafe {
+            (
+                *self.pa.get(b"Pa_ReadStream")?,
+                *self.vosk.get(b"vosk_recognizer_accept_waveform_s")?,
+                *self.vosk.get(b"vosk_recognizer_result")?,
+                *self.vosk.get(b"vosk_recognizer_partial_result")?,
+            )
+        };
+        let mut block = vec![0i16; (stream.rate / 50) as usize];
+        started();
+        let mut index = 0;
+        let mut samples = Vec::new();
+        while !control.stop.load(Relaxed) && !finished.is_some_and(|done| done.load(Relaxed)) {
+            ensure!(
+                unsafe { read(stream.handle, block.as_mut_ptr(), block.len() as _) } == 0,
+                "Microphone dropped audio"
+            );
+            if finished.is_none() {
+                control.level.store(level(&block), Relaxed);
+            }
+            let status = unsafe { accept(rec.0, block.as_ptr(), block.len() as i32) };
+            ensure!(status >= 0, "Speech decoding failed");
+            if reviewing {
+                samples.extend_from_slice(&block);
+            }
+            if status == 1 {
+                let data = recognition(result, &rec)?;
+                if reviewing && standalone_approve(&data, 0.55) {
+                    let phrases = [
+                        "approve",
+                        "disapprove",
+                        "do not approve",
+                        "don't approve",
+                        "never approve",
+                        "i approve",
+                        "approve this",
+                        "a proof",
+                        "[unk]",
+                    ]
+                    .map(str::to_owned);
+                    let check = self.recognizer(stream.rate, Some(&phrases))?;
+                    let finish: ResultFn =
+                        unsafe { *self.vosk.get(b"vosk_recognizer_final_result")? };
+                    if unsafe { accept(check.0, samples.as_ptr(), samples.len() as i32) } >= 0
+                        && voice_control(&recognition(finish, &check)?, true)
+                            == Some(VoiceControl::Approve)
+                    {
+                        return Ok(Some(VoiceControl::Approve));
+                    }
+                }
+                samples.clear();
+                if let Some(command) = voice_control(&data, reviewing) {
+                    match command {
+                        VoiceControl::Approve => (),
+                        VoiceControl::Quiet if finished.is_none() => (),
+                        _ => return Ok(Some(command)),
+                    }
+                }
+            } else if finished.is_some() && index % 8 == 7 {
+                let data = recognition(partial, &rec)?;
+                if matches!(
+                    data["partial"].as_str(),
+                    Some("stop talking" | "stop speaking")
+                ) {
+                    return Ok(Some(VoiceControl::Quiet));
+                }
+            }
+            index += 1;
+            if reviewing && index >= 750 {
+                return Ok(None);
+            }
+        }
+        Ok(None)
+    }
+
+    fn speak(&self, control: &Control, text: &str, monitor: bool) -> Result<Event> {
         let (source, samples) = synthesize(text)?;
         if control.stop.load(Relaxed) {
-            return Ok(());
+            return Ok(Event::Spoke);
         }
         let stream = self.stream(false)?;
         let write: Write = unsafe { *self.pa.get(b"Pa_WriteStream")? };
-        let ratio = source as f64 / stream.rate as f64;
-        let count = (samples.len() as f64 / ratio) as usize;
-        let mut block = vec![0i16; (stream.rate / 50) as usize];
-        for start in (0..count).step_by(block.len()) {
-            if control.stop.load(Relaxed) {
-                return Ok(());
+        let handle = stream.handle as usize;
+        let rate = stream.rate;
+        let play = || -> Result<()> {
+            let ratio = source as f64 / rate as f64;
+            let count = (samples.len() as f64 / ratio) as usize;
+            let mut block = vec![0i16; (rate / 50) as usize];
+            for start in (0..count).step_by(block.len()) {
+                if control.stop.load(Relaxed) {
+                    return Ok(());
+                }
+                let size = block.len().min(count - start);
+                for (i, value) in block[..size].iter_mut().enumerate() {
+                    let p = (start + i) as f64 * ratio;
+                    let j = p as usize;
+                    let a = samples[j] as f64;
+                    let b = samples[(j + 1).min(samples.len() - 1)] as f64;
+                    *value = (a + (b - a) * p.fract()) as i16;
+                }
+                control.level.store(level(&block[..size]), Relaxed);
+                ensure!(
+                    matches!(
+                        unsafe { write(handle as Handle, block.as_ptr(), size as _) },
+                        0 | -9980
+                    ),
+                    "Speaker playback failed"
+                );
             }
-            let size = block.len().min(count - start);
-            for (i, value) in block[..size].iter_mut().enumerate() {
-                let p = (start + i) as f64 * ratio;
-                let j = p as usize;
-                let a = samples[j] as f64;
-                let b = samples[(j + 1).min(samples.len() - 1)] as f64;
-                *value = (a + (b - a) * p.fract()) as i16;
+            Ok(())
+        };
+        if monitor {
+            let done = AtomicBool::new(false);
+            let interrupt = thread::scope(|scope| -> Result<_> {
+                let player = scope.spawn(|| {
+                    let result = play();
+                    done.store(true, Relaxed);
+                    result
+                });
+                // Output-only devices can still play and be stopped with Esc.
+                let heard = self
+                    .controls(control, false, Some(&done), || {})
+                    .unwrap_or(None);
+                if heard.is_some() {
+                    control.cancel();
+                }
+                player
+                    .join()
+                    .map_err(|_| anyhow!("Playback interrupted"))??;
+                Ok(heard)
+            })?;
+            if let Some(word) = interrupt {
+                return Ok(Event::Control(Some(word)));
             }
-            control.level.store(level(&block[..size]), Relaxed);
-            ensure!(
-                matches!(
-                    unsafe { write(stream.handle, block.as_ptr(), size as _) },
-                    0 | -9980
-                ),
-                "Speaker playback failed"
-            );
+        } else {
+            play()?;
+        }
+        if control.stop.load(Relaxed) {
+            return Ok(Event::Spoke);
         }
         unsafe {
             self.pa
@@ -549,7 +713,7 @@ impl Backend {
                 stream.handle
             );
         }
-        Ok(())
+        Ok(Event::Spoke)
     }
 }
 
@@ -566,10 +730,16 @@ fn preview_text(bytes: &[u8], completed: &[String]) -> Option<String> {
     Some(text)
 }
 
-fn transcript(get: ResultFn, r: &Owned) -> Result<(String, bool)> {
+fn recognition(get: ResultFn, r: &Owned) -> Result<Value> {
     let ptr = unsafe { get(r.0) };
     ensure!(!ptr.is_null(), "No speech result");
-    let data: Value = serde_json::from_slice(unsafe { CStr::from_ptr(ptr) }.to_bytes())?;
+    Ok(serde_json::from_slice(
+        unsafe { CStr::from_ptr(ptr) }.to_bytes(),
+    )?)
+}
+
+fn transcript(get: ResultFn, r: &Owned) -> Result<(String, bool)> {
+    let data = recognition(get, r)?;
     let low = data["result"].as_array().is_some_and(|words| {
         words
             .iter()
@@ -695,7 +865,48 @@ pub fn synthesize(text: &str) -> Result<(u32, Vec<i16>)> {
 
 #[cfg(test)]
 mod tests {
-    use super::preview_text;
+    use super::{preview_text, voice_control, VoiceControl};
+    use serde_json::json;
+    #[test]
+    fn only_a_clear_standalone_final_approval_can_confirm() {
+        let mut data = json!({"text":"approve","result":[{"word":"approve","conf":0.97}]});
+        assert_eq!(voice_control(&data, true), Some(VoiceControl::Approve));
+        assert_eq!(voice_control(&data, false), None);
+        for text in [
+            "do not approve",
+            "approve this",
+            "I approve",
+            "approved",
+            "",
+        ] {
+            data["text"] = json!(text);
+            assert_eq!(voice_control(&data, true), None);
+            assert!(!super::standalone_approve(&data, 0.55));
+        }
+        data["text"] = json!("approve");
+        data["result"][0]["conf"] = json!(0.7);
+        assert_eq!(voice_control(&data, true), None);
+        assert_eq!(voice_control(&json!({"partial":"approve"}), true), None);
+        assert_eq!(voice_control(&json!({"text":"approve"}), true), None);
+    }
+
+    #[test]
+    fn interruptions_are_distinct() {
+        for reviewing in [false, true] {
+            assert_eq!(
+                voice_control(&json!({"text":"stop"}), reviewing),
+                Some(VoiceControl::Stop)
+            );
+            assert_eq!(
+                voice_control(&json!({"text":"stop talking"}), reviewing),
+                Some(VoiceControl::Quiet)
+            );
+            assert_eq!(
+                voice_control(&json!({"text":"stop talking now"}), reviewing),
+                None
+            );
+        }
+    }
     #[test]
     fn retry_cannot_disarm_listening() {
         for phrase in [

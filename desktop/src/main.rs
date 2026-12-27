@@ -5,6 +5,7 @@ mod commands;
 mod input;
 mod model;
 mod overlay;
+mod ripple;
 mod ui;
 
 use anyhow::{anyhow, bail, ensure, Result};
@@ -54,6 +55,7 @@ enum Mic {
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Page {
+    Welcome,
     Bubble,
     Desk,
     Settings,
@@ -89,9 +91,11 @@ struct Desk {
     overlay: Overlay,
     keys: Keys,
     shortcuts: Receiver<Keys>,
-    binding: Arc<Mutex<String>>,
+    binding: Arc<Mutex<(String, bool)>>,
     audio: audio::Audio,
     mic: Mic,
+    controls: bool,
+    tutorial: Option<u8>,
     continuous: bool,
     hold: bool,
     speaking: bool,
@@ -99,7 +103,7 @@ struct Desk {
     grid: Option<Area>,
     marks: [Option<(i32, i32)>; 9],
     glide: Option<Glide>,
-    ring: Option<((i32, i32), Instant)>,
+    impact: Option<ripple::Ripple>,
     pending: Option<Approval>,
     review: String,
     selected: usize,
@@ -112,7 +116,6 @@ struct Desk {
     focus_entry: bool,
     notice: String,
     response: String,
-    reply_at: Instant,
     catalog: Arc<[apps::App]>,
     preview: String,
     correction: Option<(EntryMode, String)>,
@@ -173,17 +176,25 @@ fn describe_step(step: &Value, screen: Area) -> String {
 }
 
 fn listen_at_launch(prefs: &Value, smoke: bool) -> bool {
-    !smoke && prefs["listen_on_start"] != false
+    !smoke && prefs["setup_done"] == true && prefs["listen_on_start"] != false
 }
 
-// Only the allowlisted local shortcuts can form a chain. Confirm chains
-// that insert clipboard text or write a file, even when recognition is clear.
-fn review_chain(step: &Value) -> bool {
-    step["steps"].as_array().is_some_and(|steps| {
-        steps
-            .iter()
-            .any(|s| matches!(s["value"].as_str(), Some("paste" | "save")))
-    })
+fn initial_page(prefs: &Value, smoke: bool) -> Page {
+    if !smoke && prefs["setup_done"] != true {
+        Page::Welcome
+    } else if prefs["floating"] == false {
+        Page::Desk
+    } else {
+        Page::Bubble
+    }
+}
+
+fn approvals(prefs: &Value, sensitive: bool) -> bool {
+    if sensitive {
+        prefs["review_sensitive"] != false
+    } else {
+        prefs["review_voice"] == true
+    }
 }
 
 impl Desk {
@@ -194,10 +205,15 @@ impl Desk {
         })?;
         let (w, h) = input.main_display()?;
         let mut prefs = if smoke { json!({}) } else { settings() };
-        if !input::BUTTONS.contains(&prefs["talk_key"].as_str().unwrap_or("")) {
-            prefs["talk_key"] = json!("F8");
+        if (prefs["setup_done"] != true && prefs["talk_key"] == "F8")
+            || !input::BUTTONS.contains(&prefs["talk_key"].as_str().unwrap_or(""))
+        {
+            prefs["talk_key"] = json!(input::DEFAULT_TALK);
         }
-        let binding = Arc::new(Mutex::new(prefs["talk_key"].as_str().unwrap().to_owned()));
+        let binding = Arc::new(Mutex::new((
+            prefs["talk_key"].as_str().unwrap().to_owned(),
+            prefs["function_keys"] == true,
+        )));
         let (notify, shortcuts) = mpsc::channel();
         let key = binding.clone();
         let wake = ctx.clone();
@@ -206,8 +222,12 @@ impl Desk {
                 return;
             };
             let mut prev = Keys::default();
+            let mut modifier = input::Modifier::default();
             loop {
-                let now = input::poll(&device, &key.lock().unwrap());
+                let now = {
+                    let binding = key.lock().unwrap();
+                    input::poll(&device, &binding.0, binding.1, &mut modifier)
+                };
                 if now.approve != prev.approve || now.talk != prev.talk || now.stop != prev.stop {
                     if notify.send(now).is_err() {
                         break;
@@ -224,11 +244,7 @@ impl Desk {
             let _ = index.send(JobResult(0, Update::Apps(apps::discover())));
         });
         let ready = model::installed();
-        let page = if prefs["floating"] == false {
-            Page::Desk
-        } else {
-            Page::Bubble
-        };
+        let page = initial_page(&prefs, smoke);
         Ok(Self {
             input,
             screen: Area(0, 0, w, h),
@@ -238,6 +254,8 @@ impl Desk {
             binding,
             audio: audio::Audio::new(),
             mic: Mic::Off,
+            controls: false,
+            tutorial: None,
             continuous: listen_at_launch(&prefs, smoke),
             hold: false,
             speaking: false,
@@ -245,7 +263,7 @@ impl Desk {
             grid: None,
             marks: [None; 9],
             glide: None,
-            ring: None,
+            impact: None,
             pending: None,
             review: String::new(),
             selected: 0,
@@ -258,7 +276,6 @@ impl Desk {
             focus_entry: false,
             notice: String::new(),
             response: String::new(),
-            reply_at: Instant::now(),
             catalog: Arc::default(),
             preview: String::new(),
             correction: None,
@@ -299,9 +316,50 @@ impl Desk {
         self.prefs["motion"] != false
     }
     fn button(&self) -> &str {
-        self.prefs["talk_key"].as_str().unwrap_or("F8")
+        self.prefs["talk_key"]
+            .as_str()
+            .unwrap_or(input::DEFAULT_TALK)
     }
+    fn approval_key(&self) -> &'static str {
+        if self.prefs["function_keys"] == true {
+            "F9"
+        } else {
+            "Ctrl+Space"
+        }
+    }
+    fn finish_setup(&mut self) {
+        if self.prefs["setup_done"] == true {
+            self.tutorial = None;
+            self.page = Page::Settings;
+            return;
+        }
+        self.prefs["setup_done"] = json!(true);
+        self.persist();
+        self.page = initial_page(&self.prefs, self.smoke);
+        self.continuous = listen_at_launch(&self.prefs, self.smoke);
+        self.tutorial = None;
+    }
+
+    fn listen_for_controls(&mut self, reviewing: bool) {
+        if self.smoke || self.speaking {
+            return;
+        }
+        self.controls = true;
+        self.hold = false;
+        self.mic = Mic::Opening;
+        self.preview.clear();
+        self.audio.submit(audio::Job::Controls { reviewing });
+    }
+    fn cancel_controls(&mut self) {
+        if self.controls {
+            self.audio.cancel();
+            self.controls = false;
+            self.mic = Mic::Off;
+        }
+    }
+
     fn end_voice(&mut self) {
+        self.controls = false;
         self.audio.cancel();
         self.preview.clear();
         self.mic = Mic::Off;
@@ -323,7 +381,7 @@ impl Desk {
         self.approved_pointer = None;
         self.approved_api = None;
         self.glide = None;
-        self.ring = None;
+        self.impact = None;
         self.grid = None;
         self.busy = false;
         self.after_visual = false;
@@ -342,6 +400,7 @@ impl Desk {
             && !self.speaking
             && self.queue.is_empty()
             && self.glide.is_none()
+            && self.impact.is_none()
             && self.mic == Mic::Off
     }
     fn start(&mut self, hold: bool) {
@@ -354,7 +413,6 @@ impl Desk {
         }
         self.hold = hold;
         self.mic = Mic::Opening;
-        self.response.clear();
         self.preview.clear();
         self.audio.submit(audio::Job::Listen {
             hold,
@@ -374,19 +432,27 @@ impl Desk {
     fn keys(&mut self, now: Keys) -> Result<()> {
         let old = self.keys;
         self.keys = now;
+        if self.page == Page::Welcome {
+            return Ok(());
+        }
         if now.stop {
             if !old.stop {
                 self.stop();
             }
             return Ok(());
         }
-        if now.approve && !old.approve {
+        if !cfg!(target_os = "linux") && now.approve && !old.approve {
             return self.approve();
         }
+        if self.page == Page::Settings {
+            return Ok(());
+        }
         if now.talk && !old.talk {
-            // Interrupt a pending review or running screen task before recording.
-            // Invalidate stale model replies, including after the next listen.
-            if self.pending.is_some() || self.visual {
+            if self.pending.is_some() {
+                self.listen_for_controls(true);
+                return Ok(());
+            }
+            if self.visual {
                 self.stop();
             }
             if self.continuous {
@@ -412,6 +478,10 @@ impl Desk {
         self.pending = Some(approval);
         self.review = description;
         self.selected = 0;
+        self.cancel_controls();
+        if self.continuous {
+            self.listen_for_controls(true);
+        }
     }
     fn edit_request(&mut self) {
         if !self.entry.is_empty() {
@@ -426,13 +496,14 @@ impl Desk {
         self.page = Page::Desk;
         self.focus_entry = true;
         self.notice = if mode == EntryMode::Screen {
-            "Edit the goal to start a new task. Screen access needs fresh approval."
+            "Edit the goal to start a new task. Check your sharing settings before sending."
         } else {
             "Edit your request, then press Enter to send."
         }
         .into();
     }
     fn dismiss(&mut self) {
+        self.cancel_controls();
         self.correction = None;
         self.pending = None;
         self.page = self.return_page;
@@ -444,9 +515,13 @@ impl Desk {
         let Some(approval) = self.pending.take() else {
             return Ok(());
         };
+        self.cancel_controls();
         self.page = self.return_page;
         self.correction = None;
         self.listen_at = later(450);
+        self.perform(approval)
+    }
+    fn perform(&mut self, approval: Approval) -> Result<()> {
         match approval {
             Approval::Launch(list) => {
                 let app = list
@@ -482,6 +557,22 @@ impl Desk {
     }
     fn hear(&mut self, event: audio::Event) -> Result<()> {
         match event {
+            audio::Event::Control(word) => {
+                use audio::VoiceControl::*;
+                let reviewing = self.controls && self.pending.is_some();
+                self.cancel_controls();
+                match word {
+                    Some(Stop) => self.stop(),
+                    Some(Quiet) => {
+                        self.speaking = false;
+                        self.listen_at = later(300);
+                        self.notice = "Speech stopped".into();
+                    }
+                    Some(Approve) if reviewing => self.approve()?,
+                    Some(Skip) if reviewing => self.dismiss(),
+                    _ => (),
+                }
+            }
             audio::Event::Started => {
                 if self.mic == Mic::Opening {
                     self.mic = Mic::Hearing;
@@ -497,6 +588,7 @@ impl Desk {
                 self.listen_at = later(350);
             }
             audio::Event::Error(e) => {
+                self.controls = false;
                 self.preview.clear();
                 if !self.speaking {
                     self.continuous = false;
@@ -523,6 +615,7 @@ impl Desk {
             || self.pending.is_some()
             || self.transparent
             || self.glide.is_some()
+            || self.impact.is_some()
             || !self.queue.is_empty()
             || self.visual
         {
@@ -551,7 +644,6 @@ impl Desk {
         }
     }
     fn submit(&mut self, text: &str, uncertain: bool, spoken: bool) -> Result<()> {
-        self.response.clear();
         let Some(step) = commands::route(text) else {
             self.correction = (!text.is_empty() && self.prefs["pointer"] != true)
                 .then(|| (EntryMode::Command, text.into()));
@@ -563,6 +655,19 @@ impl Desk {
     fn dispatch(&mut self, text: &str, step: Value, uncertain: bool, spoken: bool) -> Result<()> {
         self.correction = None;
         let action = step["action"].as_str().unwrap_or("");
+        if matches!(action, "stop" | "cancel") {
+            self.stop();
+            return Ok(());
+        }
+        if action == "stop talking" {
+            if self.speaking {
+                self.audio.cancel();
+                self.speaking = false;
+            }
+            self.notice = "Speech stopped".into();
+            return Ok(());
+        }
+        self.response.clear();
         if spoken
             && self.prefs["pointer"] == true
             && !matches!(
@@ -587,11 +692,20 @@ impl Desk {
             self.notice = "Pointer focus is on".into();
             return Ok(());
         }
-        let review = uncertain || (spoken && self.prefs["review_voice"] == true);
+        let review = approvals(
+            &self.prefs,
+            action == "assist" || (action == "ask" && self.mode != 0),
+        );
+        if uncertain && !review && !matches!(action, "show grid" | "hide grid" | "zoom") {
+            self.notice = "Please say that again".into();
+            if self.prefs["pointer"] != true {
+                self.correction = Some((EntryMode::Command, text.into()));
+            }
+            return Ok(());
+        }
         let value = step["value"].as_str().unwrap_or("");
         self.notice = text.to_owned();
         match action {
-            "stop" | "cancel" => self.stop(),
             "launch" => {
                 self.correction = Some((EntryMode::Command, text.into()));
                 let choices = apps::matches(&self.catalog, value);
@@ -606,7 +720,7 @@ impl Desk {
                 self.reply(match value{
                     "clock"=>now.format("It’s %I:%M %p").to_string(),
                     "date"=>now.format("%A, %B %d, %Y").to_string(),
-                    _=>"Try “show grid”, “open” followed by an app name, or “select all then copy”. Click my face to keep listening. Click again to stop.".into()
+                    _=>"Try “show grid”, “open” followed by an app name, or “select all then copy”. Click the pointer button to keep listening. Click again to stop.".into()
                 });
             }
             "search" => {
@@ -630,7 +744,7 @@ impl Desk {
                 };
                 let mut url = url::Url::parse(url)?;
                 url.query_pairs_mut().append_pair(key, value);
-                if spoken || review {
+                if review {
                     self.ask(
                         Approval::Search(url.into()),
                         format!("Search {site} in your browser?\n\n{value}"),
@@ -643,7 +757,7 @@ impl Desk {
             }
             "ask" | "assist" => {
                 self.grid = None;
-                self.ring = None;
+                self.impact = None;
                 let visual = action == "assist";
                 if self.mode == 0 && !self.ready {
                     if !self.continuous {
@@ -655,12 +769,13 @@ impl Desk {
                 if self.mode > 0 {
                     self.custom.check(self.mode == 1)?;
                 }
-                if !visual && self.mode == 0 && !review {
-                    self.history.clear();
-                    self.approved_api = None;
-                    self.visual = false;
-                    self.goal = value.into();
-                    return self.request_model();
+                let request = Approval::Model {
+                    visual,
+                    goal: value.into(),
+                    api: (self.mode != 0).then(|| self.custom.clone()),
+                };
+                if !review {
+                    return self.perform(request);
                 }
                 self.correction = Some((
                     if visual {
@@ -675,25 +790,19 @@ impl Desk {
                 } else {
                     &self.custom.url
                 };
-                let what = if visual {
-                    if self.prefs["review_voice"] == true {
-                        "Review each step. Share screen, goal and history for up to 12 steps with"
+                let question = if visual {
+                    let review = if approvals(&self.prefs, false) {
+                        "Review each step."
                     } else {
-                        "Movement and scrolling can run automatically. Share screen, goal and history for up to 12 steps with"
-                    }
+                        "Moves and scrolling run automatically. Review clicks, typing and keystrokes."
+                    };
+                    format!("Share your screen, task and action history with {target} for up to 12 steps? {review}")
                 } else {
-                    "Send only this question to"
+                    format!("Send this question to {target}?")
                 };
-                self.ask(
-                    Approval::Model {
-                        visual,
-                        goal: value.into(),
-                        api: (self.mode != 0).then(|| self.custom.clone()),
-                    },
-                    format!("{what} {target}?\n\n{value}"),
-                );
+                self.ask(request, format!("{question}\n\n{value}"));
             }
-            _ if review || review_chain(&step) => {
+            _ if review => {
                 if self.prefs["pointer"] != true || !spoken {
                     self.correction = Some((EntryMode::Command, text.into()));
                 }
@@ -726,6 +835,7 @@ impl Desk {
             }
             _ => {
                 let switch_app = !spoken
+                    && step.get("cell").is_none()
                     && matches!(
                         action,
                         "key"
@@ -755,6 +865,12 @@ impl Desk {
             choices[0].launch()?;
             self.correction = None;
             self.notice = format!("Opened {}", choices[0].name);
+        } else if !review {
+            self.notice = if choices.len() == 1 {
+                format!("Say “open {}”", choices[0].name)
+            } else {
+                "Use the full app name or enable approvals to pick a match.".into()
+            };
         } else {
             self.ask(
                 Approval::Launch(choices),
@@ -782,12 +898,28 @@ impl Desk {
         } else {
             self.queue.push_back(step);
         }
+        if self.continuous
+            && !self.controls
+            && (self.queue.len() > 1
+                || self.queue.front().is_some_and(|s| {
+                    matches!(
+                        s["action"].as_str(),
+                        Some("move" | "click" | "right click" | "double click" | "path" | "return")
+                    )
+                }))
+        {
+            self.listen_for_controls(false);
+        }
         self.next = later(delay);
         Ok(())
     }
     fn glide(&mut self, to: (i32, i32), click: Option<String>) -> Result<()> {
+        ensure!(
+            self.screen.contains(to),
+            "The target is outside the main display"
+        );
         self.grid = None;
-        self.ring = None;
+        self.impact = None;
         self.glide = Some(Glide {
             from: match self.mascot_tip {
                 Some(tip) => tip,
@@ -797,6 +929,7 @@ impl Desk {
             start: Instant::now(),
             click,
             animate: self.motion(),
+            background: None,
         });
         Ok(())
     }
@@ -880,24 +1013,41 @@ impl Desk {
             }
             self.update_job(update)?;
         }
+        #[cfg(target_os = "linux")]
+        if self
+            .overlay
+            .approval_key(self.pending.is_some(), self.prefs["function_keys"] == true)?
+        {
+            self.approve()?;
+        }
         let mut traveling = None;
-        if let Some(ref glide) = self.glide {
+        if let Some(glide) = &mut self.glide {
+            // The previous frame removed the grid. Sample before drawing
+            // the moving sprite so a compositor cannot reflect it twice.
+            if glide.animate && glide.click.is_some() && glide.background.is_none() && !self.smoke {
+                glide.background = Some(self.overlay.sample(glide.to, self.screen));
+                glide.start = Instant::now();
+            }
             let (point, done) = glide.point();
             input::move_to(&mut self.input, point)?;
-            if glide.animate {
-                if done {
-                    self.ring = Some((point, later(240)));
-                } else {
-                    traveling = Some(point);
-                }
-            }
             if done {
-                if let Some(a) = self.glide.take().unwrap().click {
+                let flight = self.glide.take().unwrap();
+                if let Some(a) = flight.click {
                     input::click(&mut self.input, &a)?;
+                    self.impact = flight.background.map(ripple::Ripple::land);
                 }
+            } else {
+                traveling = Some(point);
             }
         }
-        if self.glide.is_none() && Instant::now() >= self.next {
+        if let Some(wave) = &self.impact {
+            if wave.phase() >= 1. {
+                self.impact = None;
+            } else {
+                traveling = Some(wave.bounce());
+            }
+        }
+        if self.glide.is_none() && self.impact.is_none() && Instant::now() >= self.next {
             if let Some(step) = self.queue.pop_front() {
                 self.execute(ctx, &step)?;
                 if self.queue.is_empty() {
@@ -912,8 +1062,14 @@ impl Desk {
                 self.request_model()?;
             }
         }
-        if self.ring.is_some_and(|(_, until)| Instant::now() > until) {
-            self.ring = None;
+        if self.controls
+            && self.pending.is_none()
+            && !self.busy
+            && !self.visual
+            && self.queue.is_empty()
+            && self.glide.is_none()
+        {
+            self.cancel_controls();
         }
         if self.continuous && self.available() && Instant::now() >= self.listen_at {
             self.start(false);
@@ -923,12 +1079,9 @@ impl Desk {
         } else {
             None
         };
-        let target = if self.pending.is_some() {
-            self.review_target()
-        } else {
-            self.ring.map(|r| r.0)
-        };
-        self.overlay.show(ctx, visible_grid, target, traveling)?;
+        let target = self.review_target();
+        self.overlay
+            .show(ctx, visible_grid, target, traveling, self.impact.as_ref())?;
         Ok(())
     }
     fn review_target(&self) -> Option<(i32, i32)> {
@@ -972,10 +1125,13 @@ impl Desk {
         self.notice = if visual {
             "Reading screen…"
         } else {
-            "Thinking…"
+            "Waiting for reply…"
         }
         .into();
         self.capturing = visual;
+        if self.continuous && !self.controls {
+            self.listen_for_controls(false);
+        }
         let tx = self.tx.clone();
         let serial = self.serial;
         self.job(move || {
@@ -1018,7 +1174,7 @@ impl Desk {
             }
             Update::Captured => {
                 self.capturing = false;
-                self.notice = "Thinking…".into();
+                self.notice = "Waiting for reply…".into();
                 return Ok(());
             }
             Update::Progress(msg) => {
@@ -1045,14 +1201,14 @@ impl Desk {
                 if step["action"] == "done" {
                     self.visual = false;
                     self.reply(step["value"].as_str().unwrap_or("").to_owned());
-                } else if matches!(
-                    step["action"].as_str(),
-                    Some("move" | "scroll up" | "scroll down" | "wait")
-                ) && self.prefs["review_voice"] != true
-                {
-                    self.history.push(step.clone());
-                    self.after_visual = true;
-                    self.enqueue(step, 0)?;
+                } else if !approvals(
+                    &self.prefs,
+                    !matches!(
+                        step["action"].as_str(),
+                        Some("move" | "scroll up" | "scroll down" | "wait")
+                    ),
+                ) {
+                    self.perform(Approval::Proposal(step, self.input.location()?))?;
                 } else {
                     self.correction = Some((EntryMode::Screen, self.goal.clone()));
                     let detail = format!(
@@ -1069,16 +1225,17 @@ impl Desk {
         Ok(())
     }
     fn reply(&mut self, text: String) {
+        self.cancel_controls();
         if self.prefs["read_aloud"] != false && !self.smoke {
             self.speaking = true;
-            self.audio.submit(audio::Job::Say(text.clone()));
+            self.audio
+                .submit(audio::Job::Say(text.clone(), self.continuous));
         }
         if text.chars().count() > 23 {
             self.page = Page::Desk;
         }
         self.notice = text.clone();
         self.response = text;
-        self.reply_at = Instant::now();
     }
 }
 impl Drop for Desk {
@@ -1196,6 +1353,7 @@ impl Desk {
             self.send_entry();
             assert!(!self.entry.is_empty());
             self.entry.clear();
+            self.prefs["review_voice"] = json!(true);
             self.submit("find a blue umbrella on amazon", false, true)
                 .unwrap();
             assert!(matches!(self.pending, Some(Approval::Search(_))));
@@ -1229,16 +1387,32 @@ impl Desk {
             assert!(self.pending.is_none() && self.queue.len() == 2);
             self.stop();
             self.submit("select all then copy", true, true).unwrap();
-            assert!(self.pending.is_some());
-            self.dismiss();
+            assert!(self.pending.is_none() && self.queue.is_empty());
             self.submit("select all then paste", false, false).unwrap();
-            assert!(self.pending.is_some());
-            self.dismiss();
+            assert!(self.pending.is_none() && self.queue.len() == 2);
+            self.stop();
+            self.prefs["review_voice"] = json!(true);
+            self.submit("copy", false, true).unwrap();
+            self.controls = true;
+            self.hear(audio::Event::Preview("approve".into())).unwrap();
+            assert!(self.pending.is_some() && self.queue.is_empty());
+            self.hear(audio::Event::Control(Some(audio::VoiceControl::Approve)))
+                .unwrap();
+            assert!(self.pending.is_none() && self.queue.len() == 1);
+            self.stop();
+            self.prefs["review_voice"] = json!(false);
             self.visual = true;
             self.update_job(Update::Reply(json!({"action":"wait"})))
                 .unwrap();
             assert!(self.pending.is_none() && self.queue.len() == 1 && self.after_visual);
             self.stop();
+            self.prefs["review_voice"] = json!(true);
+            self.prefs["review_sensitive"] = json!(false);
+            self.submit("assist find a box", true, true).unwrap();
+            assert!(!self.busy && self.pending.is_none() && self.correction.is_some());
+            self.stop();
+            self.prefs["review_voice"] = json!(false);
+            self.prefs["review_sensitive"] = json!(true);
             self.goal = "Select the search field".into();
             self.visual = true;
             self.update_job(Update::Reply(json!({"action":"click","x":350,"y":450})))
@@ -1265,16 +1439,27 @@ mod tests {
 
     #[test]
     fn startup_and_routine_actions() {
-        assert!(listen_at_launch(&json!({}), false));
-        assert!(!listen_at_launch(&json!({"listen_on_start":false}), false));
-        assert!(!listen_at_launch(&json!({"listen_on_start":true}), true));
-        for (text, review) in [
-            ("copy", false),
-            ("select all then copy", false),
-            ("copy then paste", true),
-            ("bold then save", true),
-        ] {
-            assert_eq!(review_chain(&commands::route(text).unwrap()), review);
+        assert_eq!(initial_page(&json!({}), false), Page::Welcome);
+        assert!(!listen_at_launch(&json!({}), false));
+        let prefs = json!({"setup_done":true});
+        assert_eq!(initial_page(&prefs, false), Page::Bubble);
+        assert!(listen_at_launch(&prefs, false));
+        assert!(!listen_at_launch(
+            &json!({"setup_done":true,"listen_on_start":false}),
+            false
+        ));
+        assert!(!listen_at_launch(&prefs, true));
+    }
+    #[test]
+    fn review_preferences() {
+        assert!(!approvals(&json!({}), false));
+        assert!(approvals(&json!({}), true));
+        assert!(!approvals(&json!({"review_sensitive":false}), true));
+        let split = json!({"review_voice":true,"review_sensitive":false});
+        assert!(approvals(&split, false));
+        assert!(!approvals(&split, true));
+        for sensitive in [false, true] {
+            assert!(approvals(&json!({"review_voice":true}), sensitive));
         }
     }
 
