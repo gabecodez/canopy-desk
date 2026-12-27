@@ -1126,8 +1126,8 @@ impl Desk {
                 ui.label(RichText::new("The ripple uses nearby screen pixels in memory.").color(colors.dim));
                 ui.separator();
                 change|=self.option(ui,"read_aloud","Read replies aloud",true);
-                change|=self.option(ui,"natural_voice","Natural voice",true);
-                ui.label(RichText::new("Both voices work offline. Say “stop talking” during continuous listening to silence a reply.").color(colors.dim));
+                change|=self.option(ui,"natural_voice","Jenny (Dioco) · Natural voice",true);
+                ui.label(RichText::new("Turn off Jenny for the basic offline voice. Say “stop talking” during continuous listening to silence a reply.").color(colors.dim));
                 ui.horizontal_wrapped(|ui|{
                     if pill(ui,if self.speaking{"Stop preview"}else{"Preview voice"},false).clicked(){
                         if self.speaking{self.end_voice();}else{

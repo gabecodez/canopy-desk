@@ -259,7 +259,10 @@ impl Desk {
             keys: Keys::default(),
             shortcuts,
             binding,
-            audio: audio::Audio::new(),
+            audio: audio::Audio::new(
+                !smoke && prefs["natural_voice"] != false && prefs["read_aloud"] != false,
+                ctx.clone(),
+            ),
             mic: Mic::Off,
             controls: false,
             tutorial: None,
@@ -621,7 +624,7 @@ impl Desk {
             }
             audio::Event::Spoke => {
                 self.speaking = false;
-                self.listen_at = later(350);
+                self.listen_at = later(180);
             }
             audio::Event::Error(e) => {
                 self.controls = false;
@@ -636,7 +639,7 @@ impl Desk {
             audio::Event::Heard(text, uncertain) => {
                 self.preview.clear();
                 self.mic = Mic::Off;
-                self.listen_at = later(120);
+                self.listen_at = later(45);
                 if text.is_empty() {
                     return Ok(());
                 }
@@ -760,14 +763,17 @@ impl Desk {
             self.notice = "Pointer focus is on".into();
             return Ok(());
         }
-        let browser_guess =
-            uncertain && (action == "website" || (action == "key" && step["value"] == "new tab"));
-        let review = browser_guess
+        let tentative = uncertain
+            && (matches!(action, "website" | "launch" | "move" | "path")
+                || (action == "click" && step["cell"].is_number())
+                || (action == "key"
+                    && matches!(step["value"].as_str(), Some("new tab" | "new window"))));
+        let review = tentative
             || approvals(
                 &self.prefs,
                 action == "assist" || (action == "ask" && self.mode != 0),
             );
-        if uncertain && !review && !matches!(action, "show grid" | "hide grid" | "zoom") {
+        if uncertain && !review && !matches!(action, "show grid" | "hide grid" | "zoom" | "local") {
             self.notice = "Please say that again".into();
             if self.prefs["pointer"] != true {
                 self.correction = Some((EntryMode::Command, text.into()));

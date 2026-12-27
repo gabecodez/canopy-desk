@@ -12,10 +12,14 @@ Natural speech and second-pass recognition run on the device through
 sherpa-onnx 1.12.23 (Apache-2.0) and ONNX Runtime (MIT).
 https://github.com/k2-fsa/sherpa-onnx/tree/v1.12.23
 https://github.com/microsoft/onnxruntime
-The bundled Whisper tiny.en model is from OpenAI (MIT).
-https://github.com/openai/whisper
-The Piper voice uses the public-domain LJ Speech dataset. See voice/MODEL_CARD.
+NVIDIA Parakeet TDT-CTC 110M (CC BY 4.0). The package uses the
+sherpa-onnx quantized ONNX export of the CTC branch.
+https://huggingface.co/nvidia/parakeet-tdt_ctc-110m
+https://creativecommons.org/licenses/by/4.0/
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
+The Piper English voice is Jenny (Dioco). See voice/MODEL_CARD.
+https://github.com/dioco-group/jenny-tts-dataset
 https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models
 The bundled eSpeak NG phoneme data is covered by GPLv3 or later.
 https://github.com/espeak-ng/espeak-ng
-See licenses/Whisper.txt, ORT.txt, Apache-2.0.txt and eSpeak.txt.
+See licenses/ORT.txt, Apache-2.0.txt and eSpeak.txt.

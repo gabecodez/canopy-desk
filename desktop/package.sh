@@ -37,8 +37,8 @@ test -s "$out/speech/am/final.mdl"
 # Keep speech recognition and synthesis offline, including on a fresh setup.
 voice="$out/voice"
 sherpa=https://github.com/k2-fsa/sherpa-onnx/releases/download
-tts=vits-piper-en_US-ljspeech-medium-int8
-asr=sherpa-onnx-whisper-tiny.en
+tts=vits-piper-en_GB-jenny_dioco-medium
+asr=sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8
 case "$RUNNER_OS" in
     Linux)
         platform=linux-x64-shared
@@ -53,8 +53,8 @@ case "$RUNNER_OS" in
 esac
 runtime=sherpa-onnx-v1.12.23-$platform
 fetch "$sherpa/v1.12.23/$runtime.tar.bz2" "$checksum" runtime.tar.bz2
-fetch "$sherpa/tts-models/$tts.tar.bz2" 24dc3bd77dd48c291e52c297878d3437c9492f245d823d7f6a06c4bbb67f4b6b tts.tar.bz2
-fetch "$sherpa/asr-models/$asr.tar.bz2" 2bd6cf965c8bb3e068ef9fa2191387ee63a9dfa2a4e37582a8109641c20005dd asr.tar.bz2
+fetch "$sherpa/tts-models/$tts.tar.bz2" a0888024569bafbefc05a4b48ddf8419d8dbbf3205f4af37cf7c6f1a87cc20c5 tts.tar.bz2
+fetch "$sherpa/asr-models/$asr.tar.bz2" 17f945007b52ccd8b7200ffc7c5652e9e8e961dfdf479cefcabd06cf5703630b asr.tar.bz2
 for part in runtime tts asr; do
     if [[ "$RUNNER_OS" == Windows ]]; then
         7z x -so "$stage/$part.tar.bz2" | 7z x -si -ttar -y "-o$stage"
@@ -63,7 +63,8 @@ for part in runtime tts asr; do
     fi
 done
 mv "$stage/$tts" "$voice"
-cp "$stage/$asr/"{tiny.en-encoder.int8.onnx,tiny.en-decoder.int8.onnx,tiny.en-tokens.txt} "$voice/"
+mv "$stage/$asr/model.int8.onnx" "$voice/parakeet.int8.onnx"
+mv "$stage/$asr/tokens.txt" "$voice/parakeet-tokens.txt"
 lib="$stage/$runtime/lib"
 case "$RUNNER_OS" in
     Linux) cp -L "$lib/"{libonnxruntime.so,libsherpa-onnx-c-api.so} "$voice/" ;;

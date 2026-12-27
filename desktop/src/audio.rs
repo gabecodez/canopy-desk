@@ -159,15 +159,21 @@ pub struct Audio {
     pub id: u64,
 }
 impl Audio {
-    pub fn new() -> Self {
+    pub fn new(warm_voice: bool, wake: eframe::egui::Context) -> Self {
         let (tx, requests) = mpsc::channel::<(u64, Arc<Control>, Job)>();
         let (events, rx) = mpsc::channel();
         thread::spawn(move || {
             let backend = Backend::load(&resources());
+            if warm_voice {
+                if let Ok(b) = &backend {
+                    let _ = b.renderer.send(None);
+                }
+            }
             for (id, control, job) in requests {
                 if control.stop.load(Relaxed) {
                     if matches!(job, Job::Listen { .. }) {
                         let _ = events.send((id, Event::Heard(String::new(), false)));
+                        wake.request_repaint();
                     }
                     continue;
                 }
@@ -195,6 +201,7 @@ impl Audio {
                     id,
                     result.unwrap_or_else(|e| Event::Error(format!("{e:#}"))),
                 ));
+                wake.request_repaint();
             }
         });
         Self {
@@ -252,26 +259,23 @@ struct Speech {
     audio: mpsc::SyncSender<Result<(u32, Vec<i16>)>>,
 }
 
-fn speech_worker(root: PathBuf) -> Sender<Speech> {
-    let (tx, rx) = mpsc::channel::<Speech>();
+fn speech_worker(root: PathBuf) -> Sender<Option<Speech>> {
+    let (tx, rx) = mpsc::channel::<Option<Speech>>();
     thread::spawn(move || {
         let mut engine = None;
-        for job in rx {
+        for request in rx {
+            let Some(job) = request else {
+                engine = neural::Neural::load(&root).ok();
+                if let Some(voice) = &engine {
+                    let _ = voice.voice();
+                }
+                continue;
+            };
             if job.control.stop.load(Relaxed) {
                 continue;
             }
-            if job.natural {
-                if let Some(wave) = crate::guide::LINES
-                    .iter()
-                    .position(|line| *line == job.text)
-                    .and_then(|i| read_wave(lesson_path(i)).ok())
-                {
-                    let _ = job.audio.send(Ok(wave));
-                    continue;
-                }
-                if engine.is_none() {
-                    engine = neural::Neural::load(&root).ok();
-                }
+            if job.natural && engine.is_none() {
+                engine = neural::Neural::load(&root).ok();
             }
             for phrase in phrases(&job.text) {
                 if job.control.stop.load(Relaxed) {
@@ -325,8 +329,10 @@ fn speech_chunks_respect_utf8_and_sentence_breaks() {
 }
 
 pub struct Backend {
-    renderer: Sender<Speech>,
-    neural: Option<neural::Neural>,
+    // Drop the cached recognizer before the model and its shared library.
+    streaming: std::cell::RefCell<Option<(u32, Owned)>>,
+    renderer: Sender<Option<Speech>>,
+    neural: neural::SecondPass,
     model: Owned,
     vosk: Library,
     pa: Library,
@@ -367,7 +373,8 @@ impl Backend {
             );
             Ok(Self {
                 renderer: speech_worker(root.to_owned()),
-                neural: neural::Neural::load(root).ok(),
+                streaming: Default::default(),
+                neural: neural::SecondPass::new(root),
                 model,
                 vosk,
                 pa,
@@ -475,7 +482,25 @@ impl Backend {
         let rate = stream.rate;
         let vocabulary = || POINTER.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let words = pointer.then(vocabulary);
-        let rec = self.recognizer(rate, words.as_deref())?;
+        // Vosk can reset utterance state while retaining its decoder graph
+        // and acoustic adaptation. Grammar and approval streams stay isolated.
+        let rec = if pointer {
+            self.recognizer(rate, words.as_deref())?
+        } else {
+            self.neural.warm();
+            match self.streaming.take() {
+                Some((previous, rec)) if previous == rate => {
+                    unsafe {
+                        self.vosk
+                            .get::<unsafe extern "C" fn(Handle)>(b"vosk_recognizer_reset")?(
+                            rec.0
+                        );
+                    }
+                    rec
+                }
+                _ => self.recognizer(rate, None)?,
+            }
+        };
         // Preview support is optional. It must never affect the final command.
         let partial = unsafe {
             self.vosk
@@ -578,28 +603,30 @@ impl Backend {
                 uncertain |= low;
             }
         }
+        if !pointer {
+            self.streaming.replace(Some((rate, rec)));
+        }
         let text = parts.join(" ");
         // Preserve the fast path for clear shortcuts and all stop/approval
-        // controls. Whisper can recover a missed phrase or restore dictation.
+        // controls. Parakeet can recover a missed phrase or restore dictation.
         if !text.is_empty() {
-            if let (Some(samples), Some(neural)) = (&history, &self.neural) {
+            if let Some(samples) = &history {
                 let first = commands::route(&text);
                 let action = first.as_ref().and_then(|step| step["action"].as_str());
-                // "Open a new tab in Firefox" can sound like an app name.
-                // Retry only a matching named browser, always as a suggestion.
-                if action == Some("launch") || action.is_none() {
-                    if let Some(browser) = tab_hint(&text) {
-                        let grammar = [
-                            "open a new tab in firefox",
-                            "open a new tab in chrome",
-                            "open a new tab in google chrome",
-                            "[unk]",
-                        ]
-                        .map(String::from);
-                        let rec = self.recognizer(rate, Some(&grammar))?;
-                        if unsafe { accept(rec.0, samples.as_ptr(), samples.len() as i32) } >= 0 {
-                            let (candidate, _) = transcript(finish, &rec)?;
-                            if confirms_browser(&candidate, browser) {
+                // A narrow vocabulary avoids "two" competing with "new"
+                // and hundreds of app names. Recovered actions stay tentative.
+                let unmatched_app = action == Some("launch")
+                    && first.as_ref().is_some_and(|step| {
+                        let name = step["value"].as_str().unwrap_or("");
+                        !apps.iter().any(|app| app.name.eq_ignore_ascii_case(name))
+                    });
+                if action.is_none() || unmatched_app {
+                    if let Some(words) = target_vocabulary(&text) {
+                        let grammar = words.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+                        let retry = self.recognizer(rate, Some(&grammar))?;
+                        if unsafe { accept(retry.0, samples.as_ptr(), samples.len() as i32) } >= 0 {
+                            let (candidate, _) = transcript(finish, &retry)?;
+                            if valid_retry(&text, &candidate) {
                                 return Ok(Event::Heard(candidate, true));
                             }
                         }
@@ -607,14 +634,9 @@ impl Backend {
                 }
                 if !matches!(action, Some("stop" | "cancel" | "stop talking"))
                     && (uncertain
-                        || matches!(
-                            action,
-                            None | Some(
-                                "type" | "ask" | "assist" | "launch" | "website" | "search"
-                            )
-                        ))
+                        || matches!(action, None | Some("type" | "ask" | "assist" | "search")))
                 {
-                    if let Ok(second) = neural.transcribe(rate, samples) {
+                    if let Some(second) = self.neural.transcribe(rate, samples) {
                         if let Some((text, low)) = reconcile(&text, uncertain, &second) {
                             return Ok(Event::Heard(text, low));
                         }
@@ -660,6 +682,7 @@ impl Backend {
                     "show the grid",
                     "zoom five",
                     "click two",
+                    "hello canopy",
                     "what time is it",
                     "what can you do",
                     "what day is it",
@@ -793,14 +816,24 @@ impl Backend {
         natural: bool,
     ) -> Result<Event> {
         let (audio, chunks) = mpsc::sync_channel(1);
-        self.renderer
-            .send(Speech {
-                text: text.chars().take(700).collect(),
-                natural,
-                control: control.clone(),
-                audio,
-            })
-            .map_err(|_| anyhow!("Voice worker stopped"))?;
+        let cached = crate::guide::LINES
+            .iter()
+            .position(|line| *line == text)
+            .filter(|_| natural)
+            .and_then(|i| read_wave(lesson_path(i)).ok());
+        if let Some(data) = cached {
+            let _ = audio.send(Ok(data));
+            drop(audio);
+        } else {
+            self.renderer
+                .send(Some(Speech {
+                    text: text.chars().take(700).collect(),
+                    natural,
+                    control: control.clone(),
+                    audio,
+                }))
+                .map_err(|_| anyhow!("Voice worker stopped"))?;
+        }
         let stream = self.stream(false)?;
         let write: Write = unsafe { *self.pa.get(b"Pa_WriteStream")? };
         let handle = stream.handle as usize;
@@ -917,38 +950,114 @@ fn transcript(get: ResultFn, r: &Owned) -> Result<(String, bool)> {
     ))
 }
 
-fn tab_hint(text: &str) -> Option<&'static str> {
-    if !["open a new ", "open new ", "open the new ", "new "]
-        .iter()
-        .any(|p| text.starts_with(p))
-    {
+const GRID_RETRY: &[&str] = &[
+    "click",
+    "move",
+    "zoom",
+    "one two three four five six seven eight nine",
+    "[unk]",
+];
+const BROWSER_RETRY: &[&str] = &[
+    "open a new tab",
+    "open a new window",
+    "open a new tab in firefox",
+    "open a new tab in google chrome",
+    "open a new tab in chrome",
+    "open firefox",
+    "open chrome",
+    "[unk]",
+];
+const LOCAL_RETRY: &[&str] = &[
+    "what time is it",
+    "what day is it",
+    "what can you do",
+    "hello canopy",
+    "hi canopy",
+    "thank you",
+    "[unk]",
+];
+
+fn target_vocabulary(text: &str) -> Option<&'static [&'static str]> {
+    let mut words = text.split_whitespace();
+    let first = words.next()?;
+    let tail = words.collect::<Vec<_>>();
+    if tail.is_empty() || tail.len() > 7 {
         return None;
     }
-    match text.split_whitespace().next_back()? {
-        "firefox" => Some("Firefox"),
-        "chrome" => Some("Chrome"),
+    match first {
+        "click" | "move" | "zoom" => Some(GRID_RETRY),
+        "open" | "new" => Some(BROWSER_RETRY),
+        "hello" | "hi" | "hey" | "the" | "thank" => Some(LOCAL_RETRY),
+        _ if tail.len() <= 4
+            && tail.iter().any(|word| {
+                matches!(
+                    *word,
+                    "one" | "two" | "three" | "four" | "five" | "six" | "seven" | "eight" | "nine"
+                )
+            }) =>
+        {
+            Some(GRID_RETRY)
+        }
         _ => None,
     }
 }
 
-fn confirms_browser(candidate: &str, browser: &str) -> bool {
-    crate::browser::parse(candidate)
-        .is_some_and(|step| step["value"] == "about:blank" && step["browser"] == browser)
+fn valid_retry(first: &str, candidate: &str) -> bool {
+    if !can_recover(candidate) {
+        return false;
+    }
+    let Some(step) = commands::route(candidate) else {
+        return false;
+    };
+    let first_word = first.split_whitespace().next().unwrap_or("");
+    match step["action"].as_str() {
+        Some("click" | "zoom" | "move" | "path") => {
+            let verb = candidate.split_whitespace().next().unwrap_or("");
+            (first_word == verb || (verb == "move" && step["action"] == "path"))
+                && candidate.split_whitespace().count() == first.split_whitespace().count()
+        }
+        Some("website") => {
+            step["value"] == "about:blank"
+                && step["browser"]
+                    .as_str()
+                    .is_some_and(|name| first.ends_with(&name.to_lowercase()))
+        }
+        Some("key") => {
+            matches!(step["value"].as_str(), Some("new tab" | "new window"))
+                && first.contains("new ")
+                && !first.contains(" in ")
+        }
+        Some("launch") => {
+            first.starts_with("open ")
+                && first.split_whitespace().count() == 2
+                && matches!(candidate, "open firefox" | "open chrome")
+        }
+        Some("local") => true,
+        _ => false,
+    }
 }
 
 #[test]
-fn named_tab_retry_keeps_the_browser() {
-    assert_eq!(tab_hint("open a new have in firefox"), Some("Firefox"));
-    assert_eq!(tab_hint("type new tab in chrome"), None);
-    assert!(confirms_browser("open a new tab in firefox", "Firefox"));
+fn constrained_candidates_match_the_original_intent() {
+    assert!(valid_retry(
+        "open a new have in firefox",
+        "open a new tab in firefox"
+    ));
+    assert!(valid_retry("move five to", "move five two"));
+    assert!(!valid_retry("click two", "move two"));
+    assert!(!valid_retry("move five two", "move five"));
     for wrong in [
         "open a new tab in chrome",
         "example.com in firefox",
         "open firefox",
         "new tab",
+        "approve",
+        "stop",
+        "click",
     ] {
-        assert!(!confirms_browser(wrong, "Firefox"));
+        assert!(!valid_retry("open a new have in firefox", wrong));
     }
+    assert!(target_vocabulary("please send").is_none());
 }
 
 // Only allow a second decoder to restore wording inside the original
@@ -961,7 +1070,19 @@ fn reconcile(first: &str, low: bool, second: &str) -> Option<(String, bool)> {
         b["action"].as_str(),
         Some("show grid" | "hide grid" | "zoom")
     );
+    if first.starts_with("stop ") && b["action"] == "stop talking" {
+        return Some(("stop talking".into(), false));
+    }
     if let Some(a) = a {
+        // A mistaken "what ..." transcription should not start the LLM
+        // when the other decoder recognized a built-in clock/help question.
+        if a["action"] == "ask"
+            && first.starts_with("what ")
+            && b["action"] == "local"
+            && second.to_ascii_lowercase().starts_with("what ")
+        {
+            return Some((second.into(), true));
+        }
         if a == b {
             return Some((first.into(), false));
         }
@@ -1007,9 +1128,15 @@ pub fn verify_voice() -> Result<()> {
         voice.say("Let's try the grid together. Say show grid when you're ready.")?;
     ensure!(samples.len() > rate as usize / 2, "Voice sample too short");
     println!("Synthesis in {:?}", now.elapsed());
+    let warm = std::time::Instant::now();
+    let _ = voice.say("Let's try the grid together. Say show grid when you're ready.")?;
+    println!("Warm synthesis in {:?}", warm.elapsed());
     let next = std::time::Instant::now();
     let transcript = voice.transcribe(rate, &samples)?;
     println!("Transcription in {:?}", next.elapsed());
+    let warm = std::time::Instant::now();
+    let _ = voice.transcribe(rate, &samples)?;
+    println!("Warm transcription in {:?}", warm.elapsed());
     println!("Local speech check: {transcript}");
     ensure!(!transcript.is_empty(), "No speech recognized");
     Ok(())
@@ -1258,6 +1385,24 @@ mod tests {
             assert!(super::reconcile(a, false, b).is_none());
         }
     }
+    #[test]
+    fn prefer_local_questions_and_respect_negation() {
+        assert_eq!(
+            super::reconcile("what time was that", false, "What time is it?")
+                .unwrap()
+                .0,
+            "What time is it?"
+        );
+        assert_eq!(
+            super::reconcile("stop speaking now", true, "Stop talking.")
+                .unwrap()
+                .0,
+            "stop talking"
+        );
+        assert!(super::reconcile("don't stop", true, "Stop talking.").is_none());
+        assert!(super::reconcile("type what is it", false, "What time is it?").is_none());
+    }
+
     #[test]
     fn metering() {
         assert_eq!(super::level(&[i16::MIN]), 100);

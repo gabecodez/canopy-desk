@@ -1,4 +1,4 @@
-//! Both models live on the audio worker. Cache them lazily and free native
+//! Each model lives on its own worker. Cache it there and free native
 //! objects before unloading either shared library. Never pass text via argv.
 mod config;
 use super::{Handle, Owned};
@@ -56,20 +56,22 @@ impl Neural {
         ensure!(path.exists(), "Missing local speech file {name}");
         Ok(CString::new(path.to_string_lossy().as_bytes())?)
     }
-    fn voice(&self) -> Result<Handle> {
+    pub(super) fn voice(&self) -> Result<Handle> {
         if let Some(v) = self.tts.get() {
             return Ok(v.0);
         }
-        let model = self.file("en_US-ljspeech-medium.onnx")?;
+        let model = self.file("en_GB-jenny_dioco-medium.onnx")?;
         let tokens = self.file("tokens.txt")?;
         let data = self.file("espeak-ng-data")?;
         let mut cfg = OfflineTtsConfig::default();
-        cfg.model.num_threads = 3;
+        cfg.model.num_threads = 1;
         cfg.model.provider = c"cpu".as_ptr();
         cfg.model.vits.model = model.as_ptr();
         cfg.model.vits.tokens = tokens.as_ptr();
         cfg.model.vits.data_dir = data.as_ptr();
         cfg.model.vits.length_scale = 1.;
+        cfg.model.vits.noise_scale = 0.55;
+        cfg.model.vits.noise_scale_w = 0.45;
         cfg.max_num_sentences = 1;
         cfg.silence_scale = 0.85;
         unsafe {
@@ -92,7 +94,7 @@ impl Neural {
                 .api
                 .get::<unsafe extern "C" fn(Handle, *const c_char, i32, f32) -> Handle>(
                     b"SherpaOnnxOfflineTtsGenerate",
-                )?(voice, text.as_ptr(), 0, 0.96);
+                )?(voice, text.as_ptr(), 0, 1.02);
             ensure!(!raw.is_null(), "Could not render voice");
             let owner = Owned(raw, free);
             let audio = &*owner.0.cast::<Audio>();
@@ -111,20 +113,14 @@ impl Neural {
         if let Some(v) = self.asr.get() {
             return Ok(v.0);
         }
-        let encoder = self.file("tiny.en-encoder.int8.onnx")?;
-        let decoder = self.file("tiny.en-decoder.int8.onnx")?;
-        let tokens = self.file("tiny.en-tokens.txt")?;
+        let model = self.file("parakeet.int8.onnx")?;
+        let tokens = self.file("parakeet-tokens.txt")?;
         let mut cfg = OfflineRecognizerConfig::default();
         cfg.feat_config.sample_rate = 16000;
         cfg.feat_config.feature_dim = 80;
-        cfg.model_config.num_threads = 3;
+        cfg.model_config.num_threads = 1;
         cfg.model_config.provider = c"cpu".as_ptr();
-        cfg.model_config.model_type = c"whisper".as_ptr();
-        cfg.model_config.whisper.encoder = encoder.as_ptr();
-        cfg.model_config.whisper.decoder = decoder.as_ptr();
-        cfg.model_config.whisper.language = c"en".as_ptr();
-        cfg.model_config.whisper.task = c"transcribe".as_ptr();
-        cfg.model_config.whisper.tail_paddings = 150;
+        cfg.model_config.nemo_ctc.model = model.as_ptr();
         cfg.model_config.tokens = tokens.as_ptr();
         cfg.decoding_method = c"greedy_search".as_ptr();
         unsafe {
@@ -134,7 +130,7 @@ impl Neural {
                 .get::<unsafe extern "C" fn(*const OfflineRecognizerConfig) -> Handle>(
                     b"SherpaOnnxCreateOfflineRecognizer",
                 )?(&cfg);
-            ensure!(!ptr.is_null(), "Could not start Whisper");
+            ensure!(!ptr.is_null(), "Could not start Parakeet");
             Ok(self.asr.get_or_init(|| Owned(ptr, free)).0)
         }
     }
@@ -150,7 +146,7 @@ impl Neural {
                 self.api.get::<unsafe extern "C" fn(Handle) -> Handle>(
                     b"SherpaOnnxCreateOfflineStream",
                 )?(rec);
-            ensure!(!stream.is_null(), "Whisper stream unavailable");
+            ensure!(!stream.is_null(), "Parakeet stream unavailable");
             let stream = Owned(stream, free);
             self.api
                 .get::<unsafe extern "C" fn(Handle, i32, *const f32, i32)>(
@@ -171,5 +167,62 @@ impl Neural {
             ensure!(!text.is_null(), "No words");
             Ok(CStr::from_ptr(text).to_str()?.trim().to_owned())
         }
+    }
+}
+
+// Load the second decoder during listening. Its native handles never cross
+// threads. A disconnected worker leaves the streaming recognizer usable.
+struct Utterance {
+    rate: u32,
+    pcm: Vec<i16>,
+    result: std::sync::mpsc::Sender<String>,
+}
+
+pub(super) struct SecondPass {
+    root: PathBuf,
+    tx: OnceCell<std::sync::mpsc::SyncSender<Utterance>>,
+}
+
+impl SecondPass {
+    pub(super) fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_owned(),
+            tx: OnceCell::new(),
+        }
+    }
+    pub(super) fn warm(&self) {
+        self.tx.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Utterance>(1);
+            let root = self.root.clone();
+            std::thread::spawn(move || {
+                let Ok(engine) = Neural::load(&root) else {
+                    return;
+                };
+                if engine.decoder().is_err() {
+                    return;
+                }
+                for utterance in rx {
+                    if let Ok(words) = engine.transcribe(utterance.rate, &utterance.pcm) {
+                        let _ = utterance.result.send(words);
+                    }
+                }
+            });
+            tx
+        });
+    }
+    pub(super) fn transcribe(&self, rate: u32, samples: &[i16]) -> Option<String> {
+        let (result, rx) = std::sync::mpsc::channel();
+        self.tx
+            .get()?
+            .try_send(Utterance {
+                rate,
+                pcm: samples.to_vec(),
+                result,
+            })
+            .ok()?;
+        rx.recv_timeout(std::time::Duration::from_millis(
+            700 + samples.len() as u64 * 200 / rate as u64,
+        ))
+        .ok()
     }
 }
