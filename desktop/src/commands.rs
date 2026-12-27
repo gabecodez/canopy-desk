@@ -48,6 +48,7 @@ pub const KEYS: &[&str] = &[
 // Voice and typed shortcuts do not widen the screen agent's key schema.
 pub const DIRECT_KEYS: &[&str] = &[
     "close tab",
+    "close app",
     "bookmark page",
     "hard refresh",
     "next match",
@@ -146,6 +147,9 @@ fn single(s: &str) -> Option<Value> {
         "reopen the last tab" | "reopen closed tab" | "restore tab" | "undo close tab" => {
             "reopen tab"
         }
+        "close this window" | "close window" | "close the window" | "close the app"
+        | "close this app" | "close program" | "close this program" | "quit app"
+        | "quit this app" | "close application" | "close current app" => "close app",
         "close this tab" | "close the current tab" => "close tab",
         "bookmark this page" | "add a bookmark" => "bookmark page",
         "reload without cache" | "force reload" => "hard refresh",
@@ -320,12 +324,41 @@ pub fn needs_guess(step: &Value, text: &str, uncertain: bool) -> bool {
                 .iter()
                 .any(|p| lower.starts_with(p))
         }
+        Some("key") if matches!(step["value"].as_str(), Some("close app" | "close tab")) => false,
         Some("key" | "scroll up" | "scroll down" | "show grid" | "hide grid" | "zoom") => uncertain,
         Some("move" | "click" | "right click" | "double click") => {
             uncertain && step["cell"].is_number()
         }
         _ => false,
     }
+}
+
+// Explicit screen references take priority over installed app names. Ordinary
+// "open Firefox", web addresses, grid numbers and dictation keep their routes.
+fn article(s: &str) -> Option<Value> {
+    let (verb, rest) = s.split_once(' ')?;
+    let on = rest.starts_with("on ");
+    let rest = strip(rest, &["on ", "up "]);
+    let words = rest.split_whitespace();
+    let named = words.clone().any(|w| {
+        matches!(
+            w,
+            "article" | "story" | "headline" | "link" | "news" | "screen" | "page"
+        )
+    });
+    let quoted = rest.starts_with(['"', '“']);
+    let screen_request = match verb {
+        "read" => true,
+        "click" => on || named || quoted || words.count() >= 2,
+        "open" => named || quoted || rest.starts_with("the one about "),
+        _ => false,
+    };
+    if !screen_request || s.contains(" then ") {
+        return None;
+    }
+    let mut step = with_value("article", s, 400)?;
+    step["read"] = json!(verb == "read");
+    Some(step)
 }
 
 pub fn route(input: &str) -> Option<Value> {
@@ -361,6 +394,7 @@ pub fn route(input: &str) -> Option<Value> {
     let s = lower.trim_end_matches(['.', '!', '?']).trim();
     if let Some(step) = single(s)
         .or_else(|| crate::browser::parse(s))
+        .or_else(|| article(s))
         .or_else(|| search(s))
     {
         return Some(step);
@@ -434,6 +468,29 @@ pub fn route(input: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn article_and_close_commands_preserve_other_routes() {
+        for phrase in [
+            "click on the article about rail travel",
+            "open the story about birds",
+            "open “City Trees”",
+            "click on City Trees",
+            "click on Elections",
+            "read me the top headline",
+            "read what is on my screen",
+        ] {
+            let step = route(phrase).unwrap();
+            assert_eq!(step["action"], "article", "{phrase}");
+            assert_eq!(step["read"], phrase.starts_with("read"));
+        }
+        assert_eq!(route("close this program").unwrap()["value"], "close app");
+        assert_eq!(route("open firefox").unwrap()["action"], "launch");
+        assert_eq!(route("open nytimes.com").unwrap()["action"], "website");
+        assert_eq!(route("open news dot com").unwrap()["action"], "website");
+        assert_eq!(route("click on six").unwrap()["cell"], 6);
+        assert_eq!(route("type open the story").unwrap()["action"], "type");
+        assert!(route("click two then copy").is_none());
+    }
     #[test]
     fn only_ambiguous_commands_need_inference() {
         for phrase in [

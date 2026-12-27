@@ -24,7 +24,7 @@ On first launch of 0.9, choose dark mode, launch listening and spoken replies. *
 | --- | --- |
 | Talk once after stopping continuous listening | Hold **Right Ctrl** on Linux or Windows, **Right Option** on Mac. Wait for Listening, speak and release. |
 | Approve the current prompt | Say **approve** while the review microphone is on, click **Approve** or press **Left Ctrl+Space**. |
-| Skip a request | Say **skip** during review, or click **Skip**. Skipping a model step ends that task. |
+| Skip a request | Say **no**, **not approved**, **disapprove**, **cancel** or **skip** during review, or click **Skip**. Skipping a model step ends that task. |
 | Stop | **Esc** or **stop** while listening. |
 
 Use **… → Settings → Controls** to change the talk button, select Hold, Tap once or Continuous, or switch approval and stop to **F9 / F10**. Esc remains available. Other apps or the operating system can use the same shortcuts. On X11, Canopy reserves the approval shortcut only during review when available. If a shortcut conflicts, use the on-screen button or voice. Held commands time out after 30 seconds. **Pointer commands only** limits speech to pointing, scrolling, marks and stopping.
@@ -40,23 +40,40 @@ Choose **Settings → General → Practice with mic** to repeat the lesson witho
 
 Say **move five two** to point directly using two to four numbers. **Mark one** remembers the current position and **return one** moves there. Slots 1–9 store fixed positions until **clear marks** or quit.
 
-The pointer glides from the panel button to the target, clicks, bounces with a brief ripple and glides back. Move-only commands leave it at the target. The effect samples up to 172 × 172 screen points locally around the target, holds pixels in memory and never sends them to a model. On Mac it uses existing screen permission. Turn off **Smooth pointer and click ripple** for instant movement without sampling. Some programs can display their own cursor. Use the primary display.
+The animated cursor shrinks and turns blue as it leaves the button. After the click, a faint ripple crosses the primary display. Only the animated cursor returns. The system pointer stays at the target unless you move it. The ripple uses no screen capture. Disable **Smooth pointer and click ripple** for instant movement and a static thinking indicator.
+
+While Canopy works, its cursor tilts and the audio bars turn into a thought bubble. Watch the microphone status before answering a prompt.
 
 ## Requests and approvals
 
-- **Ask before routine actions** starts off. Enable it to review direct clicks, typing, shortcuts, searches, app launches, local model questions and model movements. Uncertain app launches, web addresses, new tabs or windows, moves and numbered clicks require review. Other uncertain instructions that would act without review are skipped. Grid display and zoom can still work after a recognition retry.
+- **Ask before routine actions** starts off. Enable it to review direct clicks, typing, shortcuts, searches, local model questions and model movements. Uncertain web addresses, new tabs or windows, moves and numbered clicks require review. Other uncertain instructions that would act without review are skipped. Grid display and zoom can still work after a recognition retry.
 - **Ask before sensitive actions** starts on. This covers sharing the desktop, questions sent to a separate server and model clicks, typing and keystrokes. Turning this off allows those actions without a Canopy prompt, including screen sharing with the selected hosted provider.
-- In continuous mode, Canopy listens for a response for up to 15 seconds per prompt. Say **approve** alone. If the microphone is off, press the talk button to start voice review. Unclear approvals leave the request pending. Choose **Edit** to correct a request.
+- Canopy speaks a short prompt without reading out your request. In continuous mode, wait for the microphone to reopen after the prompt. Canopy listens for a response for up to 15 seconds. Say **approve** alone. If the microphone is off, press the talk button to start voice review. Unclear approvals leave the request pending. Choose **Edit** to correct a request.
 - Click the keyboard button to type. Choose **Command**, **Ask** or **Screen task**, then press Enter or click **Send**. Typing stops listening. For a direct typed shortcut or dictation, switch to the target app within 1.8 seconds. Drag the panel text to move it. Click **…** to expand and **×** to collapse.
+
+## Open or read a visible article
+
+With Qwen installed, bring the news page into view on the primary display. In voice or Command mode, try these requests.
+
+- **Open the article about the new train** locates a visible headline by topic.
+- **Click on New Rail Line Links Coastal Towns** selects a specific title.
+- **Read the story about the new train** opens one matching link and reads the visible text aloud.
+- **Read this article** reads what's already visible without clicking.
+
+These requests stay on the device even if you use another provider for general questions. Following the link still loads the page in your browser. With sensitive approvals on, review screen access and check the highlighted click point. Leave the page still until the click lands. Say **no** to cancel a wrong match.
+
+On Linux, Canopy first looks for visible browser links and paragraphs using the optional system Python 3, PyGObject and AT-SPI bindings. When those are unavailable, bundled Tesseract reads English text from a screenshot in memory. Canopy matches exact titles directly or asks local Qwen to choose a headline by description. Text recognition can also pick up browser controls and other windows, so keep the article in view.
+
+On macOS, Windows and when neither Linux method works, Qwen examines a screenshot. This can take a minute or longer on CPU. Canopy always asks you to check a click location estimated this way. Zoom in if text is small. Reading is limited to a visible passage of up to 700 characters. Scroll and say **read this article** again to continue.
 
 ## Local requests
 
-- Try **hello Canopy**, **what time is it**, **what day is it**, **how do I use the grid** or **what can you do**. These work without an AI download. Choose **Settings → General → Preview voice** to hear the bundled English voice. Turn off **Jenny (Dioco) · Natural voice** for the simpler offline voice, or **Read replies aloud** for silence. Generating a new spoken answer can take several seconds on a CPU.
+- Try **hello Canopy**, **what time is it**, **what day is it**, **how do I use the grid** or **what can you do**. These work without an AI download. Choose **Settings → General → Preview voice** to hear the bundled English voice. Turn off **Jenny (Dioco) · Natural voice** for the simpler offline voice, or **Read replies and prompts aloud** for silence. Generating a new spoken answer can take several seconds on a CPU.
 - Say **New York Times dot com** to open nytimes.com, **open a new tab** in the focused browser, or **open a new tab in Firefox** or **in Chrome** to choose the browser. Try **reopen closed tab**, **next tab**, **previous tab**, **go back**, **go forward**, **show downloads**, **zoom in** or **reset zoom**. Shortcuts act on the focused app.
 - For tabs and browser navigation, try **close this tab**, **switch to tab three**, **bookmark this page**, **hard refresh**, **find next** or **find previous**. Tab numbers 1–8 select a tab by position. In most browsers **tab nine** selects the last tab.
 - For editing, try **new document**, **save as**, **paste without formatting**, **previous word**, **next word**, **select previous word**, **select next word**, **start of line**, **end of line**, **select to start of line**, **select to end of line**, **start of document** or **end of document**. Use **next field**, **previous field** and **switch window** to navigate. The focused app determines what each shortcut does.
 - With Qwen installed, Canopy can infer a command from an unfamiliar phrase or a low-confidence shortcut. Try **bring back the browser tab I just closed**. You always review model suggestions before they run. The local model gets the phrase, an alternate transcription when available, and command choices based on whether the grid is open. It receives no audio or screenshot. Use **Warm up Qwen** to prepare the command list before speaking. Disable **Suggest commands with local AI** in **Settings → Models** to turn this off.
-- Say **open** followed by the installed app’s name. One exact match opens directly by default. For partial or multiple matches use the full name, or turn on routine approval to pick an app.
+- Say **open** followed by the installed app’s name. One exact match opens immediately, even with routine approvals on. If several apps match, choose a name from the list. **Close app** and **close tab** always require confirmation. Focus the intended app before approving. **Close app** sends Alt+F4 on Linux and Windows or Command+Q on Mac. The app may ask you to save your work.
 - **Select everything then copy it** runs in the focused app. You can chain up to four editing, navigation or scrolling actions. A phrase beginning with **type** stays literal.
 - **Scroll down three times** accepts counts from one to nine.
 
@@ -70,7 +87,7 @@ The pointer glides from the panel button to the target, clicks, bounces with a b
 
 **Settings → Models → Local-only AI** is on by default. This keeps model processing on your computer. Model downloads and websites that you ask to open still use the internet. To configure another endpoint, first turn off Local-only AI.
 
-- **On this device** runs Qwen3-VL 2B Q8 via llama.cpp on your computer. Select it and click **Download Qwen** once. Leave the app open for the roughly 2.3 GB transfer from GitHub and Hugging Face. Files are checked against pinned SHA-256 hashes. Retry interrupted downloads to resume where supported. After setup, inference works offline. Use Warm up Qwen before your first request or Unload model to release memory. The local server runs on loopback and exits when the app closes. For on-device vision, large screenshots are reduced to 768 pixels on the long side. Zoom in on small text. Older CPUs, low memory and older Linux distributions may prevent model startup.
+- **On this device** runs Qwen3-VL 2B Q8 via llama.cpp on your computer. Select it and click **Download Qwen** once. Leave the app open for the roughly 2.3 GB transfer from GitHub and Hugging Face. Files are checked against pinned SHA-256 hashes. Retry interrupted downloads to resume where supported. After setup, inference works offline. Use Warm up Qwen before your first request or Unload model to release memory. The local server runs on loopback and exits when the app closes. For on-device vision, large screenshots are reduced to 768 pixels on the long side (672 for article requests). Zoom in on small text. Older CPUs, low memory and older Linux distributions may prevent model startup.
 - **Local server** connects to your own loopback Chat Completions endpoint, including Ollama. Ensure your server processes requests locally.
 - **Hosted API** uses an HTTPS vision provider and a session-only key. Only this mode requires a provider account. Check the endpoint and costs.
 

@@ -145,7 +145,7 @@ pub struct Glide {
     start: Option<Instant>,
     pub click: Option<String>,
     pub animate: bool,
-    pub background: Option<crate::ripple::Ripple>,
+    returning: bool,
 }
 impl Glide {
     pub fn new(from: (i32, i32), to: (i32, i32), click: Option<String>, animate: bool) -> Self {
@@ -155,25 +155,37 @@ impl Glide {
             start: None,
             click,
             animate,
-            background: None,
+            returning: false,
         }
+    }
+    pub fn return_sprite(&self) -> Self {
+        Self {
+            returning: true,
+            ..Self::new(self.to, self.from, None, true)
+        }
+    }
+    pub fn moves_mouse(&self) -> bool {
+        !self.returning
     }
     pub fn in_flight(&self) -> bool {
         self.animate && self.start.is_some()
     }
-    pub fn point(&mut self) -> ((i32, i32), bool) {
-        // Start on the first painted frame, after sampling or the landing bounce.
+    pub fn point(&mut self) -> ((i32, i32), bool, f32) {
+        // The return clock only starts after the landing bounce.
         let elapsed = self.start.get_or_insert_with(Instant::now).elapsed();
         self.sample(elapsed.as_secs_f32())
     }
-    fn sample(&self, elapsed: f32) -> ((i32, i32), bool) {
+    fn sample(&self, elapsed: f32) -> ((i32, i32), bool, f32) {
         let dx = (self.to.0 - self.from.0) as f32;
         let dy = (self.to.1 - self.from.1) as f32;
         let duration = (0.24 + dx.hypot(dy) / 3400.).min(0.68);
         if !self.animate || elapsed >= duration || self.from == self.to {
-            return (self.to, true);
+            return (self.to, true, if self.returning { 0. } else { 1. });
         }
         let t = elapsed / duration;
+        let away = if self.returning { 1. - t } else { t };
+        let u = (away / 0.42).min(1.);
+        let shrink = u * u * (3. - 2. * u);
         // Zero velocity and acceleration at both ends, independent of frame rate.
         let ease = t * t * t * (10. + t * (-15. + 6. * t));
         (
@@ -182,6 +194,7 @@ impl Glide {
                 self.from.1 + (dy * ease).round() as i32,
             ),
             false,
+            shrink,
         )
     }
 }
@@ -271,6 +284,8 @@ pub fn execute(input: &mut Enigo, step: &Value) -> Result<()> {
                 "back" => (Some(Key::Alt), Key::LeftArrow),
                 "forward" => (Some(Key::Alt), Key::RightArrow),
                 "next tab" | "previous tab" => (Some(Key::Control), Key::Tab),
+                "close app" if cfg!(target_os = "macos") => (Some(Key::Meta), Key::Unicode('q')),
+                "close app" => (Some(Key::Alt), Key::F4),
                 "previous field" => (None, Key::Tab),
                 "previous word" | "select previous word" | "next word" | "select next word" => (
                     Some(if cfg!(target_os = "macos") {
@@ -376,18 +391,31 @@ pub fn execute(input: &mut Enigo, step: &Value) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn only_the_outbound_leg_controls_the_mouse() {
+        let flight = Glide::new((80, 70), (960, 550), Some("click".into()), true);
+        let back = flight.return_sprite();
+        assert!(flight.moves_mouse() && !back.moves_mouse());
+        assert!(back.click.is_none());
+        assert_eq!(back.sample(0.), ((960, 550), false, 1.));
+        assert_eq!(back.sample(1.), ((80, 70), true, 0.));
+        assert!(flight.sample(0.1).2 > 0. && flight.sample(0.1).2 < 1.);
+    }
+    #[test]
     fn glide_eases_in_and_out_without_overshooting() {
         for (start, end) in [((20, 30), (1380, 30)), ((1380, 30), (20, 30))] {
             let g = Glide::new(start, end, None, true);
-            assert_eq!(g.sample(0.), (start, false));
+            assert_eq!(g.sample(0.), (start, false, 0.));
             let samples: Vec<_> = (0..=64).map(|i| g.sample(i as f32 / 100.).0 .0).collect();
             assert_eq!(samples[32], 700);
             assert!(samples
                 .windows(2)
                 .all(|w| (w[1] - w[0]) * (end.0 - start.0) >= 0));
             assert!((samples[4] - start.0).abs() < 5 && (samples[60] - end.0).abs() < 5);
-            assert_eq!(g.sample(1.), (end, true));
-            assert_eq!(Glide::new(start, end, None, false).sample(0.), (end, true));
+            assert_eq!(g.sample(1.), (end, true, 1.));
+            assert_eq!(
+                Glide::new(start, end, None, false).sample(0.),
+                (end, true, 1.)
+            );
         }
     }
     #[test]

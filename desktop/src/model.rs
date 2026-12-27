@@ -304,8 +304,7 @@ fn client(timeout: u64) -> ureq::Agent {
 
 // Image tokens dominate CPU vision latency. Keep the entire desktop and
 // aspect ratio so normalized coordinates still map to the original display.
-fn preview(img: image::RgbaImage, on_device: bool) -> image::RgbImage {
-    let bound = if on_device { 768 } else { 1440 };
+fn preview(img: image::RgbaImage, bound: u32) -> image::RgbImage {
     let img = image::DynamicImage::ImageRgba8(img);
     if img.width().max(img.height()) > bound {
         img.thumbnail(bound, bound).to_rgb8()
@@ -314,7 +313,7 @@ fn preview(img: image::RgbaImage, on_device: bool) -> image::RgbImage {
     }
 }
 
-pub fn screenshot(on_device: bool) -> Result<String> {
+pub fn capture() -> Result<image::RgbaImage> {
     #[cfg(target_os = "linux")]
     let img = {
         use x11rb::{
@@ -348,8 +347,21 @@ pub fn screenshot(on_device: bool) -> Result<String> {
         image::RgbaImage::from_raw(shot.width(), shot.height(), shot.into_raw())
             .context("Invalid screenshot")?
     };
+    Ok(img)
+}
+
+pub fn screenshot(img: image::RgbaImage, on_device: bool, article: bool) -> Result<String> {
     let mut buf = vec![];
-    let img = preview(img, on_device);
+    let img = preview(
+        img,
+        if article {
+            672
+        } else if on_device {
+            768
+        } else {
+            1440
+        },
+    );
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 78).encode_image(&img)?;
     Ok(STANDARD.encode(buf))
 }
@@ -578,7 +590,7 @@ fn request_with(
     validate(serde_json::from_str(&raw)?)
 }
 
-fn post(api: &Api, body: &Value) -> Result<String> {
+pub(crate) fn post(api: &Api, body: &Value) -> Result<String> {
     let mut req = client(180).post(&format!(
         "{}/chat/completions",
         api.url.trim_end_matches('/')
@@ -740,7 +752,11 @@ mod tests {
             ((1200, 780), false, (1200, 780)),
         ] {
             assert_eq!(
-                preview(image::RgbaImage::new(size.0, size.1), local).dimensions(),
+                preview(
+                    image::RgbaImage::new(size.0, size.1),
+                    if local { 768 } else { 1440 }
+                )
+                .dimensions(),
                 expected
             );
         }

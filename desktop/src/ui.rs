@@ -66,15 +66,94 @@ fn cut(s: &str, n: usize) -> String {
     }
     short
 }
-fn pointer_friend(
-    ui: &mut Ui,
-    rect: Rect,
+#[derive(Default)]
+struct Expression {
     active: bool,
     speaking: bool,
     level: f32,
     motion: bool,
-    hint: Option<&str>,
-) -> bool {
+    thought: f32,
+}
+impl Expression {
+    fn indicator(&self, ui: &Ui, center: egui::Pos2, colors: &Palette) {
+        let p = ui.painter();
+        let t = if self.motion {
+            ui.input(|i| i.time as f32)
+        } else {
+            0.
+        };
+        let blend = self.thought;
+        let ink = if self.active {
+            colors.primary
+        } else {
+            colors.ink
+        };
+        let ink = if self.active && !ui.visuals().dark_mode {
+            Color::from_rgb(17, 139, 98)
+        } else {
+            ink
+        };
+        // The outside bars become the small trail of a thought bubble.
+        // The three middle bars shorten into dots and continue in sequence.
+        let lift = if self.motion {
+            1.2 * (t * 3.).sin()
+        } else {
+            0.
+        };
+        let cloud = center + vec2(0., -3. + lift);
+        let bubble = colors.primary.gamma_multiply(blend);
+        if blend > 0. {
+            let size = vec2(28., 20.) * (0.65 + 0.35 * blend);
+            p.rect_filled(Rect::from_center_size(cloud, size), 10, bubble);
+        }
+        for i in 0..5 {
+            let amp = if self.active || self.speaking {
+                if self.motion {
+                    3. + (self.level * 10. + 2.) * (t * 12. + i as f32).sin().abs()
+                } else {
+                    5.
+                }
+            } else {
+                [3., 7., 11., 6., 3.][i]
+            };
+            let start = center + vec2((i as f32 - 2.) * 5., 0.);
+            let (target, d, fill) = if i == 0 || i == 4 {
+                let (offset, d) = if i == 0 {
+                    (vec2(-10., 16.), 3.)
+                } else {
+                    (vec2(-6., 12.), 5.)
+                };
+                (cloud + offset, d, colors.primary)
+            } else {
+                let hop = if self.motion {
+                    (t * 5.0 - i as f32 * 0.85).sin().max(0.).powi(3)
+                } else {
+                    0.
+                };
+                (
+                    cloud + vec2((i as f32 - 2.) * 6., 0.5 - 3. * hop),
+                    3.6 + hop * 0.6,
+                    colors.on_primary,
+                )
+            };
+            let size = vec2(3.3, amp * 2.) * (1. - blend) + Vec2::splat(d) * blend;
+            p.rect_filled(
+                Rect::from_center_size(start.lerp(target, blend), size),
+                3,
+                ink.lerp_to_gamma(fill, blend),
+            );
+        }
+    }
+}
+
+fn pointer_friend(ui: &mut Ui, rect: Rect, state: &Expression, hint: Option<&str>) -> bool {
+    let Expression {
+        active,
+        speaking,
+        level,
+        motion,
+        thought,
+    } = *state;
     let button = ui.interact(
         rect,
         ui.id().with("listen"),
@@ -111,7 +190,17 @@ fn pointer_friend(
     };
     // Use the same seven points as the website cursor. Draw the head
     // and tail separately because the complete silhouette is concave.
-    let at = |x: f32, y: f32| center + vec2((x - 26.) * 0.84, (y - 28.) * 0.84 + bob);
+    let drift = if motion { (t * 3.).sin() } else { 0. };
+    let tilt = egui::emath::Rot2::from_angle(thought * (0.20 + 0.11 * drift));
+    let at = |x: f32, y: f32| {
+        center
+            + tilt * vec2((x - 26.) * 0.84, (y - 28.) * 0.84)
+            + vec2(
+                -thought,
+                bob * (1. - thought) + thought * (1.7 * drift - 1.),
+            )
+    };
+
     let fill = if active {
         Color::from_rgb(255, 214, 135)
     } else {
@@ -129,7 +218,7 @@ fn pointer_friend(
         p.add(egui::Shape::convex_polygon(shape, fill, (1.2, fill)));
     }
     for (x, y) in [(14., 21.5), (21., 23.5)] {
-        let eye = at(x, y);
+        let eye = at(x, y) + vec2(-0.6 + drift * 0.8, -1.45) * thought;
         if motion && t % 4.3 < 0.12 {
             p.line_segment([eye - vec2(1., 0.), eye + vec2(1., 0.)], (1.6, INK));
         } else {
@@ -336,13 +425,29 @@ impl Desk {
         let colors = palette(ui.visuals().dark_mode);
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 66.), Sense::hover());
         let active = self.mic != Mic::Off || (self.continuous && self.available());
-        let t = ui.input(|i| i.time as f32);
         let level = if self.motion() {
             self.audio.control.level.load(Relaxed) as f32 / 100.
         } else {
             0.3
         };
         let face = Rect::from_center_size(r.right_center() - vec2(33., 0.), Vec2::splat(64.));
+        let thinking = (self.busy || self.mic == Mic::Finishing || self.after_visual)
+            && self.pending.is_none()
+            && !self.speaking
+            && self.glide.is_none();
+        let thought = if self.motion() {
+            ui.ctx()
+                .animate_bool_with_time(ui.id().with("thinking"), thinking, 0.20)
+        } else {
+            f32::from(thinking)
+        };
+        let expression = Expression {
+            active,
+            speaking: self.speaking,
+            level,
+            motion: self.motion(),
+            thought,
+        };
         if let Some(origin) = ui.input(|i| i.viewport().inner_rect.map(|r| r.min)) {
             let tip = origin + face.center().to_vec2() - vec2(16.8, 18.5);
             let scale = if cfg!(target_os = "macos") {
@@ -355,7 +460,10 @@ impl Desk {
                 (tip.y * scale).round() as i32,
             ));
         }
-        let label = if self.page == Page::Review {
+        let choosing = matches!(self.pending, Some(Approval::Launch(_)));
+        let label = if choosing {
+            "Choose an app".into()
+        } else if self.page == Page::Review {
             "Approve request".into()
         } else if self.busy {
             if self.controls {
@@ -364,7 +472,7 @@ impl Desk {
                 "Working…".into()
             }
         } else if self.speaking {
-            if self.continuous {
+            if self.continuous && self.response == self.notice && !self.response.is_empty() {
                 "Speaking · Mic on".into()
             } else {
                 "Speaking".into()
@@ -402,27 +510,7 @@ impl Desk {
             self.dragging = true;
             ui.ctx().send_viewport_cmd(View::StartDrag);
         }
-        for i in 0..5 {
-            let amp = if active || self.speaking {
-                if self.motion() {
-                    3. + (level * 10. + 2.) * (t * 12. + i as f32).sin().abs()
-                } else {
-                    5.
-                }
-            } else {
-                [3., 7., 11., 6., 3.][i]
-            };
-            let a = pos2(x + 5. * i as f32, y);
-            p.rect_filled(
-                Rect::from_center_size(a, vec2(3.3, amp * 2.)),
-                2,
-                if active {
-                    Color::from_rgb(17, 139, 98)
-                } else {
-                    colors.ink
-                },
-            );
-        }
+        expression.indicator(ui, pos2(x + 10., y), &colors);
         p.text(
             pos2(x + 33., y - 10.),
             Align2::LEFT_CENTER,
@@ -432,18 +520,26 @@ impl Desk {
         );
         let key = self.approval_key();
         let voice_hint = match self.mic {
-            Mic::Hearing => format!("{key} or say “approve”"),
+            Mic::Hearing => "Say “approve” or “no”".into(),
             Mic::Opening => format!("Opening mic… · {key}"),
             _ => format!("{} for voice", self.button()),
         };
-        let subtitle = if self.speaking {
-            if self.continuous {
+        let subtitle = if choosing {
+            "Select a name to open"
+        } else if self.page == Page::Review {
+            if self.speaking {
+                "Speaking · Mic off"
+            } else if self.review_listen {
+                "Preparing mic…"
+            } else {
+                &voice_hint
+            }
+        } else if self.speaking {
+            if self.continuous && self.response == self.notice {
                 "Say “stop talking”"
             } else {
                 "Esc to stop"
             }
-        } else if self.page == Page::Review {
-            &voice_hint
         } else if active && !self.preview.is_empty() {
             &self.preview
         } else if compact && !self.response.is_empty() {
@@ -554,16 +650,20 @@ impl Desk {
                 self.persist();
             }
         }
-        if self.glide.as_ref().is_some_and(Glide::in_flight) || self.impact.is_some() {
+        if self
+            .glide
+            .as_ref()
+            .is_some_and(|g| g.in_flight() || !g.moves_mouse())
+        {
             p.circle_filled(face.center(), 28., INK);
             p.circle_stroke(face.center(), 15., (2., Color::from_rgb(169, 246, 179)));
         } else if pointer_friend(
             ui,
             face,
-            active || self.pending.is_some(),
-            self.speaking,
-            level,
-            self.motion(),
+            &Expression {
+                active: active || self.pending.is_some(),
+                ..expression
+            },
             Some(if active || self.pending.is_some() || self.busy {
                 "Stop"
             } else {
@@ -807,7 +907,7 @@ impl Desk {
             egui::ScrollArea::vertical().auto_shrink([false,true]).show(ui,|ui|{
                 ui.horizontal(|ui|{
                     let (face,_)=ui.allocate_exact_size(Vec2::splat(60.),Sense::hover());
-                    pointer_friend(ui,face,false,false,0.,false,None);
+                    pointer_friend(ui,face,&Expression::default(),None);
                     ui.vertical(|ui|{
                         ui.label(RichText::new("Welcome to Canopy").size(23.).strong());
                         ui.label(RichText::new("Voice controls for your desktop").color(colors.dim).size(15.));
@@ -816,7 +916,7 @@ impl Desk {
                 ui.add_space(5.);
                 self.option(ui,"dark_mode","Dark mode",false);
                 self.option(ui,"listen_on_start","Listen when Canopy opens",true);
-                self.option(ui,"read_aloud","Read replies aloud",true);
+                self.option(ui,"read_aloud","Read replies and prompts aloud",true);
                 ui.label(RichText::new("Speech and AI run locally by default. There’s no wake word. Nearby voices can give commands and approve requests. Press Esc to stop.").size(14.).color(colors.dim));
                 ui.add_space(6.);
                 ui.separator();
@@ -966,10 +1066,13 @@ impl Desk {
         if pointer_friend(
             ui,
             Rect::from_center_size(face, Vec2::splat(64.)),
-            self.mic == Mic::Hearing,
-            self.speaking,
-            level,
-            self.motion(),
+            &Expression {
+                active: self.mic == Mic::Hearing,
+                speaking: self.speaking,
+                level,
+                motion: self.motion(),
+                thought: 0.,
+            },
             (step < 3).then_some(if self.lesson_voice {
                 "Turn off the practice mic"
             } else {
@@ -1123,9 +1226,9 @@ impl Desk {
                 change|=self.option(ui,"listen_on_start","Listen when Canopy opens",true);
                 ui.label(RichText::new("Nearby speech can give commands. Say “stop” or press Esc to stop listening.").color(colors.dim));
                 change|=self.option(ui,"motion","Smooth pointer and click ripple",true);
-                ui.label(RichText::new("After a click, the pointer returns to its button. The ripple uses nearby screen pixels in memory.").color(colors.dim));
+                ui.label(RichText::new("Only the animated pointer returns. A faint ripple crosses the display. Turn this off for reduced motion.").color(colors.dim));
                 ui.separator();
-                change|=self.option(ui,"read_aloud","Read replies aloud",true);
+                change|=self.option(ui,"read_aloud","Read replies and prompts aloud",true);
                 change|=self.option(ui,"natural_voice","Jenny (Dioco) · Natural voice",true);
                 ui.label(RichText::new("Turn off Jenny for the basic offline voice. Say “stop talking” during continuous listening to silence a reply.").color(colors.dim));
                 ui.horizontal_wrapped(|ui|{
@@ -1165,7 +1268,7 @@ impl Desk {
                 ui.heading("Approvals");
                 change|=self.option(ui,"review_voice","Ask before routine actions",false);
                 change|=self.option(ui,"review_sensitive","Ask before sensitive actions",true);
-                ui.label(RichText::new("Sensitive actions include screen sharing, server requests and model clicks, typing or keys. Anyone nearby can say “approve” during a voice review.").color(colors.dim));
+                ui.label(RichText::new("Sensitive actions include screen sharing, server requests and model clicks, typing or keys. Opening an exact app match skips review. Closing an app always asks. Say “approve” or “no” during voice review.").color(colors.dim));
                 return;
             }
             change|=self.option(ui,"local_only","Local-only AI",true);
@@ -1310,12 +1413,17 @@ impl Desk {
                     }
                 }
             });
-        if selected != self.selected && self.controls {
-            self.listen_for_controls(true);
+        if selected != self.selected {
+            if let Err(e) = self.approve() {
+                self.notice = e.to_string();
+            }
+            return;
         }
         ui.add_space(12.);
         ui.horizontal_wrapped(|ui| {
-            if pill(ui, &format!("{} Approve", self.approval_key()), true).clicked() {
+            if !matches!(self.pending, Some(Approval::Launch(_)))
+                && pill(ui, &format!("{} Approve", self.approval_key()), true).clicked()
+            {
                 if let Err(e) = self.approve() {
                     self.notice = e.to_string();
                 }

@@ -81,12 +81,13 @@ prepare_voice() {
         "$1" --verify-voice
         "$1" --prepare-lesson
     fi
-    for i in {0..7}; do test -s "$voice/guide-$i.wav"; done
+    for i in {0..13}; do test -s "$voice/guide-$i.wav"; done
 }
 
 # Use only the native shared libraries from upstream binary distributions.
 case "$RUNNER_OS" in
     Linux)
+        source ./bundle-ocr.sh
         fetch "https://files.pythonhosted.org/packages/fc/ca/83398cfcd557360a3d7b2d732aee1c5f6999f68618d1645f38d53e14c9ff/vosk-0.3.45-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.whl" 25e025093c4399d7278f543568ed8cc5460ac3a4bf48c23673ace1e25d26619f vosk.zip
         unzip -qj "$stage/vosk.zip" 'vosk/libvosk.so' -d "$out"
         cp -L /usr/lib/x86_64-linux-gnu/lib{portaudio.so.2,flite.so.1,flite_usenglish.so.1,flite_cmulex.so.1,flite_cmu_us_slt.so.1} "$out/"

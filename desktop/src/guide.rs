@@ -2,7 +2,13 @@
 //! has no path into native input, model requests or the command queue.
 use super::*;
 
-pub const LINES: [&str; 8] = [
+pub const REVIEW: &str = "Check the request, then say approve or no.";
+pub const MANUAL: &str = "Check the request. Use your talk key to say approve or no.";
+pub const CHOOSE: &str = "Choose the app you want to open.";
+pub const CLOSE: &str = "Close the focused app? Say approve or no.";
+pub const RETRY: &str = "Could you say that again?";
+pub const APP_NAME: &str = "Please say the full app name.";
+pub const LINES: [&str; 14] = [
     "Let's try it together. Say, show grid.",
     "The star is in the middle. Say, zoom five.",
     "Now say click two.",
@@ -11,6 +17,7 @@ pub const LINES: [&str; 8] = [
     "You're welcome.",
     "Say show grid. To get closer, say zoom and a number. Then say click and the number you want.",
     "In your browser, try saying open a new tab. Or say show grid to point anywhere on your screen.",
+    REVIEW, MANUAL, CHOOSE, CLOSE, RETRY, APP_NAME,
 ];
 
 fn matches_step(step: u8, text: &str) -> bool {

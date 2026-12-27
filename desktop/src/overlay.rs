@@ -26,9 +26,30 @@ impl Area {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CursorStyle {
+    height: i32,
+    rgb: [u8; 3],
+}
+impl CursorStyle {
+    pub fn new(shrink: f32, active: bool) -> Self {
+        let base = if active {
+            [255., 214., 135.]
+        } else {
+            [189., 246., 173.]
+        };
+        let sky = [117., 218., 255.];
+        Self {
+            height: (38. - 12. * shrink).round() as i32,
+            rgb: std::array::from_fn(|i| (base[i] + (sky[i] - base[i]) * shrink).round() as u8),
+        }
+    }
+}
+type Traveling = ((i32, i32), CursorStyle);
+
 // Pixel runs of the panel character, relative to its hot spot. The X11
 // window shape and the other platforms' transparent viewport share this art.
-fn cursor_runs(mut run: impl FnMut(i32, i32, i32, bool)) {
+fn cursor_runs(height: i32, mut run: impl FnMut(i32, i32, i32, bool)) {
     let outline = [
         (0, 0),
         (34, 15),
@@ -53,10 +74,13 @@ fn cursor_runs(mut run: impl FnMut(i32, i32, i32, bool)) {
         }
         hit
     };
-    for y in 0..38 {
+    let width = (height * 35 + 19) / 38;
+    for row in 0..height {
+        let y = row * 38 / height;
         let mut start = 0;
         let mut previous = None;
-        for x in 0..=35 {
+        for col in 0..=width {
+            let x = col * 35 / width;
             let eye = ((6..9).contains(&x) && (11..16).contains(&y))
                 || ((12..15).contains(&x) && (13..18).contains(&y));
             let pixel = if inside(x, y) {
@@ -70,9 +94,9 @@ fn cursor_runs(mut run: impl FnMut(i32, i32, i32, bool)) {
             };
             if pixel != previous {
                 if let Some(light) = previous {
-                    run(start, y, x - start, light);
+                    run(start, row, col - start, light);
                 }
-                start = x;
+                start = col;
                 previous = pixel;
             }
         }
@@ -171,6 +195,8 @@ mod native {
         grid: Option<(Area, u32, u32)>,
         bubble: Option<(u32, u32)>,
         cursor: Option<(u32, u32)>,
+        style: Option<CursorStyle>,
+        opacity: Option<u32>,
         wave: Option<(u32, u32)>,
         approval: Option<(u8, ModMask)>,
         wait_release: bool,
@@ -187,11 +213,25 @@ mod native {
                 .and_then(|v| v.reply().ok())
                 .is_some_and(|v| v.major_version >= 4);
             Ok(Self {
-                c,
                 root,
                 grid: None,
                 bubble: None,
                 cursor: None,
+                style: None,
+                opacity: {
+                    let name = format!("_NET_WM_CM_S{n}");
+                    let selection = c.intern_atom(false, name.as_bytes())?.reply()?.atom;
+                    if c.get_selection_owner(selection)?.reply()?.owner != 0 {
+                        Some(
+                            c.intern_atom(false, b"_NET_WM_WINDOW_OPACITY")?
+                                .reply()?
+                                .atom,
+                        )
+                    } else {
+                        None
+                    }
+                },
+                c,
                 wave: None,
                 approval: None,
                 wait_release: false,
@@ -345,91 +385,62 @@ mod native {
             }
         }
 
-        pub fn sample(&self, point: (i32, i32), screen: Area) -> Ripple {
-            let area @ Area(x, y, w, h) = Ripple::bounds(point, screen);
-            let mut pixels = self
-                .c
-                .get_image(
-                    ImageFormat::Z_PIXMAP,
-                    self.root,
-                    x as _,
-                    y as _,
-                    w as _,
-                    h as _,
-                    u32::MAX,
-                )
-                .ok()
-                .and_then(|cookie| cookie.reply().ok())
-                .filter(|image| image.depth == 24 && image.data.len() == (w * h * 4) as usize)
-                .map(|image| image.data)
-                .unwrap_or_default();
-            for pixel in pixels.as_chunks_mut::<4>().0 {
-                pixel.swap(0, 2);
+        // Only redraw when the shape or color changes. The same pixmap
+        // and click-through window follow the sprite throughout both legs.
+        fn sprite(&mut self, x: i32, y: i32, style: CursorStyle) -> Result<()> {
+            if self.cursor.is_none() {
+                self.cursor = Some(self.window(Area(x, y, 128, 128), &[], &[])?);
+                self.style = None;
+                if self.can_hide && !self.hidden {
+                    self.hidden = self.c.xfixes_hide_cursor(self.root)?.check().is_ok();
+                }
             }
-            Ripple::new(point, area, pixels)
-        }
-
-        fn wave(&mut self, impact: Option<&Ripple>) -> Result<()> {
-            let Some(wave) = impact else {
-                if let Some((id, pix)) = self.wave.take() {
-                    self.remove(id, pix)?;
-                }
-                return Ok(());
-            };
-            let Area(left, top, w, h) = wave.area;
-            let mut frame = wave.frame(wave.phase());
-            // Draw both in one window so the compositor cannot put the
-            // refracted background in front of the bouncing pointer.
-            let (x, y) = wave.bounce();
-            cursor_runs(|dx, dy, width, bright| {
-                let row = y + dy - top;
-                if !(0..h).contains(&row) {
-                    return;
-                }
-                let color = if bright {
-                    [191, 255, 200, 255]
-                } else {
-                    [16, 60, 53, 255]
-                };
-                for col in (x + dx - left).max(0)..(x + dx + width - left).min(w) {
-                    let i = ((row * w + col) * 4) as usize;
-                    frame[i..i + 4].copy_from_slice(&color);
-                }
-            });
-            let mut mask = Vec::with_capacity(h as usize * 2);
-            for (y, row) in frame.chunks_exact_mut(w as usize * 4).enumerate() {
-                let mut start = None;
-                for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                    pixel.swap(0, 2);
-                    if pixel[3] != 0 {
-                        start.get_or_insert(x);
-                    } else if let Some(left) = start.take() {
-                        mask.push(rect(left as _, y as _, (x - left) as _, 1));
+            let (id, pix) = self.cursor.unwrap();
+            let c = &self.c;
+            if self.style != Some(style) {
+                let (mut mask, mut light) = (vec![], vec![]);
+                cursor_runs(style.height, |x, y, w, bright| {
+                    let row = rect(x, y, w, 1);
+                    mask.push(row);
+                    if bright {
+                        light.push(row);
                     }
-                }
-                if let Some(left) = start {
-                    mask.push(rect(left as _, y as _, w - left as i32, 1));
-                }
+                });
+                let [r, g, b] = style.rgb;
+                self.paint(
+                    id,
+                    pix,
+                    &mask,
+                    &light,
+                    0x103c35,
+                    u32::from_be_bytes([0, r, g, b]),
+                )?;
+                self.style = Some(style);
             }
-            if self.wave.is_none() {
-                self.wave = Some(self.window(wave.area, &[], &[])?);
-            }
-            let (id, pix) = self.wave.unwrap();
+            c.configure_window(
+                id,
+                &ConfigureWindowAux::new()
+                    .x(x)
+                    .y(y)
+                    .stack_mode(StackMode::ABOVE),
+            )?;
+            Ok(())
+        }
+        fn paint(
+            &self,
+            id: u32,
+            pix: u32,
+            mask: &[Rectangle],
+            light: &[Rectangle],
+            ink: u32,
+            fill: u32,
+        ) -> Result<()> {
             let c = &self.c;
             let gc = c.generate_id()?;
-            c.create_gc(gc, pix, &CreateGCAux::new())?;
-            c.put_image(
-                ImageFormat::Z_PIXMAP,
-                pix,
-                gc,
-                w as _,
-                h as _,
-                0,
-                0,
-                0,
-                24,
-                &frame,
-            )?;
+            c.create_gc(gc, pix, &CreateGCAux::new().foreground(ink))?;
+            c.poly_fill_rectangle(pix, gc, mask)?;
+            c.change_gc(gc, &ChangeGCAux::new().foreground(fill))?;
+            c.poly_fill_rectangle(pix, gc, light)?;
             c.free_gc(gc)?;
             shape::rectangles(
                 c,
@@ -439,54 +450,74 @@ mod native {
                 id,
                 0,
                 0,
-                &mask,
+                mask,
             )?;
             c.clear_area(false, id, 0, 0, 0, 0)?;
             Ok(())
         }
-        pub fn show(
-            &mut self,
-            _: &egui::Context,
-            grid: Option<Area>,
-            pointer: Option<(i32, i32)>,
-            traveling: Option<(i32, i32)>,
-            impact: Option<&Ripple>,
-        ) -> Result<()> {
-            if self
-                .c
-                .setup()
-                .roots
-                .iter()
-                .any(|screen| screen.root == self.root && screen.root_depth == 24)
-            {
-                self.wave(impact)?;
-            }
-            if self.wave.is_some() {
-                if let Some((id, pix)) = self.cursor.take() {
+        fn wave(&mut self, impact: Option<&Ripple>) -> Result<()> {
+            use x11rb::wrapper::ConnectionExt as _;
+            let Some(wave) = impact else {
+                if let Some((id, pix)) = self.wave.take() {
                     self.remove(id, pix)?;
                 }
-            } else if let Some((x, y)) = traveling {
-                if self.cursor.is_none() {
-                    let (mut mask, mut light) = (vec![], vec![]);
-                    cursor_runs(|x, y, w, bright| {
-                        let line = rect(x, y, w, 1);
-                        mask.push(line);
-                        if bright {
-                            light.push(line);
-                        }
-                    });
-                    self.cursor = Some(self.window(Area(x, y, 35, 38), &mask, &light)?);
-                    if self.can_hide && !self.hidden {
-                        self.hidden = self.c.xfixes_hide_cursor(self.root)?.check().is_ok();
+                return Ok(());
+            };
+            if self.wave.is_none() {
+                self.wave = Some(self.window(wave.area, &[], &[])?);
+            }
+            let (id, pix) = self.wave.unwrap();
+            let (radius, alpha) = wave.ring();
+            let Area(left, top, width, height) = wave.area;
+            let (cx, cy) = (wave.origin.0 - left, wave.origin.1 - top);
+            let mut mask = Vec::with_capacity(height as usize * 2);
+            let mut light = Vec::with_capacity(height as usize * 2);
+            // Trace horizontal spans of the annulus, independent of screen width.
+            let band = if self.opacity.is_some() { 2. } else { 0.55 };
+            let outer = (radius + band).ceil() as i32;
+            for y in (cy - outer).max(0)..=(cy + outer).min(height - 1) {
+                let dy = (y - cy) as f32;
+                let chord = |r: f32| (r * r - dy * dy).max(0.).sqrt().round() as i32;
+                let (a, b, d) = (chord(radius - band), chord(radius), chord(radius + band));
+                let span = |rows: &mut Vec<Rectangle>, x0: i32, x1: i32| {
+                    let x = x0.max(0);
+                    let w = x1.min(width) - x;
+                    if w > 0 {
+                        rows.push(rect(x, y, w, 1));
                     }
-                }
-                self.c.configure_window(
-                    self.cursor.unwrap().0,
-                    &ConfigureWindowAux::new()
-                        .x(x)
-                        .y(y)
-                        .stack_mode(StackMode::ABOVE),
+                };
+                span(&mut mask, cx - d, cx - a);
+                span(&mut mask, cx + a, cx + d);
+                span(&mut light, cx - d, cx - b);
+                span(&mut light, cx + b, cx + d);
+            }
+            let (ink, fill) = if let Some(atom) = self.opacity {
+                self.c.change_property32(
+                    PropMode::REPLACE,
+                    id,
+                    atom,
+                    AtomEnum::CARDINAL,
+                    &[(alpha * u32::MAX as f32) as u32],
                 )?;
+                (0x123b41, 0xd9fff5)
+            } else {
+                (0x88bfb7, 0xb3dfd5)
+            };
+            self.paint(id, pix, &mask, &light, ink, fill)
+        }
+        pub fn show(
+            &mut self,
+            ctx: &egui::Context,
+            grid: Option<Area>,
+            pointer: Option<(i32, i32)>,
+            traveling: Option<Traveling>,
+            impact: Option<&Ripple>,
+        ) -> Result<()> {
+            self.wave(impact)?;
+            if let Some(((x, y), mut style)) = traveling {
+                style.height =
+                    ((style.height as f32 * ctx.pixels_per_point()).round() as i32).clamp(16, 128);
+                self.sprite(x, y, style)?;
             } else {
                 self.restore_cursor();
             }
@@ -581,7 +612,6 @@ pub use native::{clip, Overlay};
 #[cfg(not(target_os = "linux"))]
 #[derive(Default)]
 pub struct Overlay {
-    texture: Option<egui::TextureHandle>,
     #[cfg(any(target_os = "macos", windows))]
     hidden: bool,
 }
@@ -597,7 +627,6 @@ extern "system" {
 #[cfg(target_os = "macos")]
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
-    fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGMainDisplayID() -> u32;
     fn CGDisplayHideCursor(display: u32) -> i32;
     fn CGDisplayShowCursor(display: u32) -> i32;
@@ -626,43 +655,12 @@ impl Overlay {
             self.hidden = false;
         }
     }
-    pub fn sample(&self, point: (i32, i32), screen: Area) -> Ripple {
-        let area @ Area(x, y, w, h) = Ripple::bounds(point, screen);
-        #[cfg(target_os = "macos")]
-        if !unsafe { CGPreflightScreenCaptureAccess() } {
-            return Ripple::new(point, area, Vec::new());
-        }
-        let pixels = screenshots::Screen::all()
-            .ok()
-            .and_then(|screens| screens.into_iter().find(|s| s.display_info.is_primary))
-            .and_then(|screen| {
-                #[cfg(windows)]
-                let image = screen.capture_area_ignore_area_check(x, y, w as u32, h as u32);
-                #[cfg(not(windows))]
-                let image = screen.capture_area(x, y, w as u32, h as u32);
-                image.ok()
-            })
-            .and_then(|shot| {
-                image::RgbaImage::from_raw(shot.width(), shot.height(), shot.into_raw())
-            })
-            .map(|shot| {
-                image::imageops::resize(
-                    &shot,
-                    w as u32,
-                    h as u32,
-                    image::imageops::FilterType::Nearest,
-                )
-                .into_raw()
-            })
-            .unwrap_or_default();
-        Ripple::new(point, area, pixels)
-    }
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         grid: Option<Area>,
         pointer: Option<(i32, i32)>,
-        traveling: Option<(i32, i32)>,
+        traveling: Option<Traveling>,
         impact: Option<&Ripple>,
     ) -> Result<()> {
         use egui::*;
@@ -682,10 +680,7 @@ impl Overlay {
         } else if traveling.is_none() {
             self.restore_cursor();
         }
-        if impact.is_none() {
-            self.texture = None;
-        }
-        if grid.is_none() && pointer.is_none() && traveling.is_none() {
+        if grid.is_none() && pointer.is_none() && traveling.is_none() && impact.is_none() {
             return Ok(());
         }
         let scale = if cfg!(target_os = "macos") {
@@ -739,34 +734,44 @@ impl Overlay {
                     }
                 }
                 if let Some(wave) = impact {
-                    let Area(x, y, w, h) = wave.area;
-                    let pixels = wave.frame(wave.phase());
-                    let image =
-                        ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &pixels);
-                    let texture = if let Some(texture) = self.texture.as_mut() {
-                        texture.set(image, TextureOptions::LINEAR);
-                        texture
-                    } else {
-                        self.texture.insert(ctx.load_texture(
-                            "ripple",
-                            image,
-                            TextureOptions::LINEAR,
-                        ))
-                    };
-                    p.image(
-                        texture.id(),
-                        Rect::from_min_max(pos(x, y), pos(x + w, y + h)),
-                        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                        Color32::WHITE,
-                    );
+                    let (r, alpha) = wave.ring();
+                    let center = pos(wave.origin.0, wave.origin.1);
+                    // Fixed chord error keeps large circles smooth on wide displays.
+                    let count = ((r.sqrt() * 6.).ceil() as usize).max(48);
+                    for (offset, [red, green, blue]) in [(-1., [18, 59, 65]), (1., [217, 255, 245])]
+                    {
+                        let points = (0..count)
+                            .map(|i| {
+                                let a = std::f32::consts::TAU * i as f32 / count as f32;
+                                center + vec2(a.cos(), a.sin()) * ((r + offset) / scale)
+                            })
+                            .collect();
+                        p.add(Shape::closed_line(
+                            points,
+                            Stroke::new(
+                                2. / scale,
+                                Color32::from_rgba_unmultiplied(
+                                    red,
+                                    green,
+                                    blue,
+                                    (255. * alpha) as u8,
+                                ),
+                            ),
+                        ));
+                    }
                 }
-                if let Some((x, y)) = traveling {
+                if let Some(((x, y), style)) = traveling {
                     let tip = pos(x, y);
-                    cursor_runs(|x, y, w, bright| {
+                    let [r, g, b] = style.rgb;
+                    cursor_runs(style.height, |x, y, w, bright| {
                         p.rect_filled(
                             Rect::from_min_size(tip + vec2(x as f32, y as f32), vec2(w as f32, 1.)),
                             0,
-                            if bright { mint } else { ink },
+                            if bright {
+                                Color32::from_rgb(r, g, b)
+                            } else {
+                                ink
+                            },
                         );
                     });
                 }
@@ -785,9 +790,26 @@ impl Overlay {
 mod tests {
     use super::*;
     #[test]
+    fn flight_shrinks_and_recolors_without_losing_the_hotspot() {
+        for active in [true, false] {
+            let start = CursorStyle::new(0., active);
+            let end = CursorStyle::new(1., active);
+            assert!(start.height > end.height);
+            assert_ne!(start.rgb, end.rgb);
+            for height in end.height..=start.height {
+                let mut tip = false;
+                cursor_runs(height, |x, y, w, _| {
+                    assert!(w > 0);
+                    tip |= x == 0 && y == 0;
+                });
+                assert!(tip);
+            }
+        }
+    }
+    #[test]
     fn mascot_has_visible_eyes_and_tip() {
         let mut sprite = [[None; 35]; 38];
-        cursor_runs(|x, y, w, light| {
+        cursor_runs(38, |x, y, w, light| {
             sprite[y as usize][x as usize..(x + w) as usize].fill(Some(light));
         });
         assert_eq!(sprite[0][0], Some(false));

@@ -119,15 +119,39 @@ fn standalone_approve(data: &Value, minimum: f64) -> bool {
 }
 fn voice_control(data: &Value, reviewing: bool) -> Option<VoiceControl> {
     match data["text"].as_str()?.trim() {
+        "skip" | "no" | "no thanks" | "no thank you" | "not approved" | "not approve"
+        | "do not approve" | "don't approve" | "disapprove" | "reject" | "cancel"
+            if reviewing =>
+        {
+            Some(VoiceControl::Skip)
+        }
         "stop" | "stop listening" | "cancel" => Some(VoiceControl::Stop),
         "stop talking" | "stop speaking" => Some(VoiceControl::Quiet),
-        "skip" if reviewing => Some(VoiceControl::Skip),
         "approve" if reviewing => {
             let [word] = data["result"].as_array()?.as_slice() else {
                 return None;
             };
             (word["word"] == "approve" && word["conf"].as_f64()? >= 0.85)
                 .then_some(VoiceControl::Approve)
+        }
+        _ => None,
+    }
+}
+
+// A constrained decoder may rescue a misheard refusal. It never has
+// independent authority to approve or to start an ordinary command.
+fn review_check(first: &Value, second: &Value) -> Option<VoiceControl> {
+    match voice_control(second, true)? {
+        VoiceControl::Approve if standalone_approve(first, 0.55) => Some(VoiceControl::Approve),
+        VoiceControl::Skip
+            if second["result"].as_array().is_some_and(|words| {
+                !words.is_empty()
+                    && words
+                        .iter()
+                        .all(|word| word["conf"].as_f64().is_some_and(|c| c >= 0.80))
+            }) =>
+        {
+            Some(VoiceControl::Skip)
         }
         _ => None,
     }
@@ -761,10 +785,20 @@ impl Backend {
             }
             if status == 1 {
                 let data = recognition(result, &rec)?;
-                if reviewing && standalone_approve(&data, 0.55) {
+                let first = voice_control(&data, reviewing);
+                let short = data["text"]
+                    .as_str()
+                    .is_some_and(|s| (1..=3).contains(&s.split_whitespace().count()));
+                if reviewing && (standalone_approve(&data, 0.55) || (short && first.is_none())) {
                     let phrases = [
                         "approve",
                         "disapprove",
+                        "not approved",
+                        "not approve",
+                        "no",
+                        "cancel",
+                        "skip",
+                        "stop",
                         "do not approve",
                         "don't approve",
                         "never approve",
@@ -777,15 +811,14 @@ impl Backend {
                     let check = self.recognizer(stream.rate, Some(&phrases))?;
                     let finish: ResultFn =
                         unsafe { *self.vosk.get(b"vosk_recognizer_final_result")? };
-                    if unsafe { accept(check.0, samples.as_ptr(), samples.len() as i32) } >= 0
-                        && voice_control(&recognition(finish, &check)?, true)
-                            == Some(VoiceControl::Approve)
-                    {
-                        return Ok(Some(VoiceControl::Approve));
+                    if unsafe { accept(check.0, samples.as_ptr(), samples.len() as i32) } >= 0 {
+                        if let Some(word) = review_check(&data, &recognition(finish, &check)?) {
+                            return Ok(Some(word));
+                        }
                     }
                 }
                 samples.clear();
-                if let Some(command) = voice_control(&data, reviewing) {
+                if let Some(command) = first {
                     match command {
                         VoiceControl::Approve => (),
                         VoiceControl::Quiet if finished.is_none() => (),
@@ -1301,12 +1334,23 @@ mod tests {
         assert_eq!(voice_control(&data, true), Some(VoiceControl::Approve));
         assert_eq!(voice_control(&data, false), None);
         for text in [
+            "no",
+            "not approved",
+            "not approve",
             "do not approve",
-            "approve this",
-            "I approve",
-            "approved",
-            "",
+            "disapprove",
+            "cancel",
+            "skip",
         ] {
+            data["text"] = json!(text);
+            assert_eq!(voice_control(&data, true), Some(VoiceControl::Skip));
+            assert!(!super::standalone_approve(&data, 0.55));
+        }
+        assert_eq!(
+            voice_control(&json!({"text":"cancel"}), false),
+            Some(VoiceControl::Stop)
+        );
+        for text in ["approve this", "I approve", "approved", ""] {
             data["text"] = json!(text);
             assert_eq!(voice_control(&data, true), None);
             assert!(!super::standalone_approve(&data, 0.55));
@@ -1318,6 +1362,19 @@ mod tests {
         assert_eq!(voice_control(&json!({"text":"approve"}), true), None);
     }
 
+    #[test]
+    fn retry_only_recovers_refusals() {
+        let wrong = json!({"text":"can sell"});
+        let cancel = json!({"text":"cancel","result":[{"word":"cancel","conf":1.0}]});
+        let yes = json!({"text":"approve","result":[{"word":"approve","conf":1.0}]});
+        assert_eq!(
+            super::review_check(&wrong, &cancel),
+            Some(VoiceControl::Skip)
+        );
+        assert_eq!(super::review_check(&wrong, &yes), None);
+        assert_eq!(super::review_check(&cancel, &yes), None);
+        assert_eq!(super::review_check(&yes, &yes), Some(VoiceControl::Approve));
+    }
     #[test]
     fn interruptions_are_distinct() {
         for reviewing in [false, true] {
