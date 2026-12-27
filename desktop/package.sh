@@ -81,7 +81,7 @@ prepare_voice() {
         "$1" --verify-voice
         "$1" --prepare-lesson
     fi
-    for i in {0..13}; do test -s "$voice/guide-$i.wav"; done
+    for i in {0..12}; do test -s "$voice/guide-$i.wav"; done
 }
 
 # Use only the native shared libraries from upstream binary distributions.

@@ -145,6 +145,7 @@ pub struct Glide {
     start: Option<Instant>,
     pub click: Option<String>,
     pub animate: bool,
+    pub background: Option<crate::ripple::Ripple>,
     returning: bool,
 }
 impl Glide {
@@ -156,6 +157,7 @@ impl Glide {
             click,
             animate,
             returning: false,
+            background: None,
         }
     }
     pub fn return_sprite(&self) -> Self {

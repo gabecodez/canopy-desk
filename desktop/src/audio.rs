@@ -642,7 +642,7 @@ impl Backend {
                 let unmatched_app = action == Some("launch")
                     && first.as_ref().is_some_and(|step| {
                         let name = step["value"].as_str().unwrap_or("");
-                        !apps.iter().any(|app| app.name.eq_ignore_ascii_case(name))
+                        crate::apps::matches(apps, name).is_empty()
                     });
                 if action.is_none() || unmatched_app {
                     if let Some(words) = target_vocabulary(&text) {

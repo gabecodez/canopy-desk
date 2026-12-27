@@ -1150,8 +1150,7 @@ impl Desk {
                 format!("No app matched “{query}”. Look for that headline on this screen with local Qwen?"));
         } else if choices.is_empty() {
             self.notice = format!("App not found · {query}");
-            self.cue(guide::APP_NAME);
-        } else if choices.len() == 1 && choices[0].exact(query) {
+        } else if choices.len() == 1 {
             self.grid = None;
             choices[0].launch()?;
             self.correction = None;
@@ -1311,10 +1310,14 @@ impl Desk {
             self.impact = None;
         }
         let mut traveling = None;
-        let bounce = self.impact.as_ref().and_then(ripple::Ripple::bounce);
+        let bounce = self.impact.as_ref().map(ripple::Ripple::bounce);
         if let Some(point) = bounce {
             traveling = Some((point, 1.));
         } else if let Some(glide) = &mut self.glide {
+            // Sample before the sprite arrives so it cannot appear in the ripple.
+            if glide.animate && glide.click.is_some() && glide.background.is_none() && !self.smoke {
+                glide.background = Some(self.overlay.sample(glide.to, self.screen));
+            }
             let (point, done, shrink) = glide.point();
             // After the click only the overlay returns. The user remains
             // free to move the real pointer, including during the bounce.
@@ -1326,8 +1329,8 @@ impl Desk {
                 if let Some(a) = &flight.click {
                     input::click(&mut self.input, a)?;
                     if flight.animate {
-                        self.impact = Some(ripple::Ripple::new(flight.to, self.screen));
                         self.glide = Some(flight.return_sprite());
+                        self.impact = flight.background.map(ripple::Ripple::land);
                         traveling = Some((point, 1.));
                     }
                 }
@@ -1380,8 +1383,13 @@ impl Desk {
             ctx,
             visible_grid,
             target,
-            traveling
-                .map(|(tip, shrink)| (tip, overlay::CursorStyle::new(shrink, self.continuous))),
+            traveling.map(|(tip, shrink)| {
+                (
+                    tip,
+                    overlay::CursorStyle::new(shrink, self.continuous)
+                        .landing(self.impact.as_ref()),
+                )
+            }),
             self.impact.as_ref(),
         )?;
         Ok(())
