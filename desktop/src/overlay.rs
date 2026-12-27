@@ -1,6 +1,6 @@
 //! The grid has no fill and no input region. X11 uses shaped windows, so the
 //! screen is visible even with a non-compositing window manager.
-use crate::ripple::{Ripple, Wave};
+use crate::ripple::{Ripple, Wave, TILE};
 use anyhow::Result;
 use eframe::egui;
 
@@ -200,9 +200,9 @@ mod native {
         bubble: Option<(u32, u32)>,
         cursor: Option<(u32, u32)>,
         style: Option<CursorStyle>,
-        wave: Option<(u32, u32)>,
+        landing: Option<(u32, u32)>,
         crest: Option<(u32, u32)>,
-        opacity: Option<u32>,
+        rgba_visual: Option<u32>,
         approval: Option<(u8, ModMask)>,
         wait_release: bool,
         rgb24: bool,
@@ -225,21 +225,30 @@ mod native {
                 bubble: None,
                 cursor: None,
                 style: None,
-                opacity: {
-                    let name = format!("_NET_WM_CM_S{n}");
-                    let selection = c.intern_atom(false, name.as_bytes())?.reply()?.atom;
-                    if c.get_selection_owner(selection)?.reply()?.owner != 0 {
-                        Some(
-                            c.intern_atom(false, b"_NET_WM_WINDOW_OPACITY")?
-                                .reply()?
-                                .atom,
-                        )
-                    } else {
+                rgba_visual: {
+                    let selection = c
+                        .intern_atom(false, format!("_NET_WM_CM_S{n}").as_bytes())?
+                        .reply()?
+                        .atom;
+                    if c.get_selection_owner(selection)?.reply()?.owner == 0 {
                         None
+                    } else {
+                        c.setup().roots[n]
+                            .allowed_depths
+                            .iter()
+                            .filter(|d| d.depth == 32)
+                            .flat_map(|d| &d.visuals)
+                            .find(|v| {
+                                v.class == VisualClass::TRUE_COLOR
+                                    && v.red_mask == 0xff0000
+                                    && v.green_mask == 0xff00
+                                    && v.blue_mask == 0xff
+                            })
+                            .map(|v| v.visual_id)
                     }
                 },
                 c,
-                wave: None,
+                landing: None,
                 crest: None,
                 approval: None,
                 wait_release: false,
@@ -490,58 +499,125 @@ mod native {
             Ripple::new(point, area, pixels)
         }
 
-        fn crest(&mut self, outer: Option<&Wave>) -> Result<()> {
-            use x11rb::wrapper::ConnectionExt as _;
-            let Some((wave, (radius, alpha))) = outer.and_then(|w| Some((w, w.ring()?))) else {
+        // Per-pixel alpha keeps the sheen translucent even above live video.
+        // An empty input shape lets all input reach the underlying window.
+        fn glass_window(&self, area: Area, visual: u32) -> Result<(u32, u32)> {
+            let Area(x, y, w, h) = area;
+            let c = &self.c;
+            let (id, pix, map) = (c.generate_id()?, c.generate_id()?, c.generate_id()?);
+            c.create_colormap(ColormapAlloc::NONE, map, self.root, visual)?;
+            c.create_pixmap(32, pix, self.root, w as u16, h as u16)?;
+            c.create_window(
+                32,
+                id,
+                self.root,
+                x as i16,
+                y as i16,
+                w as u16,
+                h as u16,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                visual,
+                &CreateWindowAux::new()
+                    .override_redirect(1)
+                    .colormap(map)
+                    .border_pixel(0)
+                    .background_pixmap(pix),
+            )?
+            .check()?;
+            c.free_colormap(map)?;
+            shape::rectangles(c, SO::SET, SK::INPUT, ClipOrdering::UNSORTED, id, 0, 0, &[])?;
+            Ok((id, pix))
+        }
+        fn crest(&mut self, outer: Option<&Wave>, impact: Option<&Ripple>) -> Result<()> {
+            let Some(wave) = outer else {
                 if let Some((id, pix)) = self.crest.take() {
                     self.remove(id, pix)?;
                 }
                 return Ok(());
             };
-            if self.crest.is_none() {
-                self.crest = Some(self.window(wave.area, &[], &[])?);
+            let alpha = self.rgba_visual.is_some();
+            let first = self.crest.is_none();
+            if first {
+                self.crest = Some(if let Some(visual) = self.rgba_visual {
+                    self.glass_window(wave.area, visual)?
+                } else if self.rgb24 {
+                    self.window(wave.area, &[], &[])?
+                } else {
+                    return Ok(());
+                });
             }
             let (id, pix) = self.crest.unwrap();
-            let Area(left, top, width, height) = wave.area;
-            let (cx, cy) = (wave.origin.0 - left, wave.origin.1 - top);
-            let mut mask = Vec::with_capacity(height as usize * 2);
-            let mut light = Vec::with_capacity(height as usize * 2);
-            // Trace horizontal spans of the annulus, independent of screen width.
-            let band = if self.opacity.is_some() { 3.0 } else { 0.65 };
-            let outer = (radius + band).ceil() as i32;
-            for y in (cy - outer).max(0)..=(cy + outer).min(height - 1) {
-                let dy = (y - cy) as f32;
-                let chord = |r: f32| (r * r - dy * dy).max(0.).sqrt().round() as i32;
-                let (a, b, d) = (chord(radius - band), chord(radius), chord(radius + band));
-                let span = |rows: &mut Vec<Rectangle>, x0: i32, x1: i32| {
-                    let x = x0.max(0);
-                    let w = x1.min(width) - x;
-                    if w > 0 {
-                        rows.push(rect(x, y, w, 1));
-                    }
-                };
-                span(&mut mask, cx - d, cx - a);
-                span(&mut mask, cx + a, cx + d);
-                span(&mut light, cx - d, cx - b);
-                span(&mut light, cx + b, cx + d);
+            let c = &self.c;
+            let gc = c.generate_id()?;
+            c.create_gc(gc, pix, &CreateGCAux::new().foreground(0))?;
+            if alpha {
+                c.poly_fill_rectangle(pix, gc, &[rect(0, 0, wave.area.2, wave.area.3)])?;
             }
-            let (ink, fill) = if let Some(atom) = self.opacity {
-                self.c.change_property32(
-                    PropMode::REPLACE,
-                    id,
-                    atom,
-                    AtomEnum::CARDINAL,
-                    &[(alpha * u32::MAX as f32) as u32],
+            let mut mask = Vec::new();
+            wave.tiles(impact, |x, y, tile| {
+                for (row, line) in tile
+                    .as_chunks_mut::<{ TILE * 4 }>()
+                    .0
+                    .iter_mut()
+                    .enumerate()
+                {
+                    let mut start = None;
+                    for (i, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                        pixel.swap(0, 2);
+                        if alpha {
+                            continue;
+                        }
+                        // X11 without a compositor needs an opaque shaped rim.
+                        if pixel[3] > 24 {
+                            start.get_or_insert(i);
+                            let base = (255 - pixel[3]) as u16;
+                            for (component, tint) in pixel[..3].iter_mut().zip([211u16, 227, 180]) {
+                                *component = component.saturating_add((tint * base / 255) as u8);
+                            }
+                        } else if let Some(a) = start.take() {
+                            mask.push(rect(x + a as i32, y + row as i32, (i - a) as i32, 1));
+                        }
+                    }
+                    if let Some(a) = start {
+                        mask.push(rect(x + a as i32, y + row as i32, (TILE - a) as i32, 1));
+                    }
+                }
+                c.put_image(
+                    ImageFormat::Z_PIXMAP,
+                    pix,
+                    gc,
+                    TILE as u16,
+                    TILE as u16,
+                    x as i16,
+                    y as i16,
+                    0,
+                    if alpha { 32 } else { 24 },
+                    tile,
                 )?;
-                (0x15515a, 0xb5ffef)
-            } else {
-                (0x88bfb7, 0xb3dfd5)
-            };
-            self.paint(id, pix, &mask, &light, ink, fill)
+                Ok(())
+            })?;
+            c.free_gc(gc)?;
+            if !alpha {
+                shape::rectangles(
+                    c,
+                    SO::SET,
+                    SK::BOUNDING,
+                    ClipOrdering::UNSORTED,
+                    id,
+                    0,
+                    0,
+                    &mask,
+                )?;
+            } else if first {
+                c.map_window(id)?;
+            }
+            c.clear_area(false, id, 0, 0, 0, 0)?;
+            Ok(())
         }
-        fn wave(&mut self, impact: Option<&Ripple>, traveling: Option<Traveling>) -> Result<()> {
+        fn landing(&mut self, impact: Option<&Ripple>, traveling: Option<Traveling>) -> Result<()> {
             let Some(wave) = impact else {
-                if let Some((id, pix)) = self.wave.take() {
+                if let Some((id, pix)) = self.landing.take() {
                     self.remove(id, pix)?;
                 }
                 return Ok(());
@@ -587,10 +663,10 @@ mod native {
                     mask.push(rect(left as _, y as _, w - left as i32, 1));
                 }
             }
-            if self.wave.is_none() {
-                self.wave = Some(self.window(wave.area, &[], &[])?);
+            if self.landing.is_none() {
+                self.landing = Some(self.window(wave.area, &[], &[])?);
             }
-            let (id, pix) = self.wave.unwrap();
+            let (id, pix) = self.landing.unwrap();
             let c = &self.c;
             let gc = c.generate_id()?;
             c.create_gc(gc, pix, &CreateGCAux::new())?;
@@ -629,17 +705,17 @@ mod native {
             impact: Option<&Ripple>,
             outer: Option<&Wave>,
         ) -> Result<()> {
-            self.crest(outer)?;
+            self.crest(outer, impact)?;
             let traveling = traveling.map(|(point, mut style)| {
                 style.height =
                     ((style.height as f32 * ctx.pixels_per_point()).round() as i32).clamp(16, 128);
                 (point, style)
             });
-            // The Z_PIXMAP ripple uses 24-bit RGB. On other visuals and at
+            // The landing sprite uses 24-bit RGB. On other visuals and at
             // very large cursor scales, retain just the animated sprite.
             let combined = impact
                 .filter(|_| self.rgb24 && traveling.is_some_and(|(_, style)| style.height <= 68));
-            self.wave(combined, traveling)?;
+            self.landing(combined, traveling)?;
             if let Some(((x, y), style)) = traveling {
                 if combined.is_none() {
                     self.sprite(x, y, style)?;
@@ -739,6 +815,7 @@ pub use native::{clip, Overlay};
 #[derive(Default)]
 pub struct Overlay {
     texture: Option<egui::TextureHandle>,
+    glass: Option<egui::TextureHandle>,
     #[cfg(any(target_os = "macos", windows))]
     hidden: bool,
 }
@@ -840,6 +917,9 @@ impl Overlay {
         } else if traveling.is_none() {
             self.restore_cursor();
         }
+        if outer.is_none() {
+            self.glass = None;
+        }
         if impact.is_none() {
             self.texture = None;
         }
@@ -901,31 +981,51 @@ impl Overlay {
                         );
                     }
                 }
-                if let Some((wave, (r, alpha))) = outer.and_then(|w| Some((w, w.ring()?))) {
-                    let center = pos(wave.origin.0, wave.origin.1);
-                    // Fixed chord error keeps large circles smooth on wide displays.
-                    let count = ((r.sqrt() * 6.).ceil() as usize).max(48);
-                    for (offset, [red, green, blue]) in
-                        [(-1.5, [21, 81, 90]), (1.5, [181, 255, 239])]
-                    {
-                        let points = (0..count)
-                            .map(|i| {
-                                let a = std::f32::consts::TAU * i as f32 / count as f32;
-                                center + vec2(a.cos(), a.sin()) * ((r + offset) / scale)
-                            })
-                            .collect();
-                        p.add(Shape::closed_line(
-                            points,
-                            Stroke::new(
-                                3. / scale,
-                                Color32::from_rgba_unmultiplied(
-                                    red,
-                                    green,
-                                    blue,
-                                    (255. * alpha) as u8,
-                                ),
-                            ),
-                        ));
+                if let Some(wave) = outer {
+                    // Batch the sparse tiles into one texture upload. No full
+                    // display-sized RGBA buffer is needed for the wave.
+                    const COLS: usize = 20;
+                    let mut locations = Vec::new();
+                    let mut pixels = Vec::new();
+                    let stride = COLS * TILE * 4;
+                    let _ = wave.tiles(impact, |x, y, tile| {
+                        let index = locations.len();
+                        let (u, v) = ((index % COLS) * TILE, (index / COLS) * TILE);
+                        if u == 0 {
+                            pixels.resize(pixels.len() + stride * TILE, 0);
+                        }
+                        for (r, line) in tile.as_chunks::<{ TILE * 4 }>().0.iter().enumerate() {
+                            let begin = (v + r) * stride + u * 4;
+                            pixels[begin..begin + line.len()].copy_from_slice(line);
+                        }
+                        locations.push((x, y, u, v));
+                        Ok(())
+                    });
+                    if !locations.is_empty() {
+                        let size = [COLS * TILE, pixels.len() / stride];
+                        let image = ColorImage::from_rgba_premultiplied(size, &pixels);
+                        let texture = if let Some(texture) = self.glass.as_mut() {
+                            texture.set(image, TextureOptions::NEAREST);
+                            texture
+                        } else {
+                            self.glass.insert(ctx.load_texture(
+                                "glass",
+                                image,
+                                TextureOptions::NEAREST,
+                            ))
+                        };
+                        let uv = |u: usize, v: usize| {
+                            pos2(u as f32 / size[0] as f32, v as f32 / size[1] as f32)
+                        };
+                        for (x, y, u, v) in locations {
+                            let at = pos(wave.area.0 + x, wave.area.1 + y);
+                            p.image(
+                                texture.id(),
+                                Rect::from_min_size(at, Vec2::splat(TILE as f32 / scale)),
+                                Rect::from_min_max(uv(u, v), uv(u + TILE, v + TILE)),
+                                Color32::WHITE,
+                            );
+                        }
                     }
                 }
                 if let Some(wave) = impact {

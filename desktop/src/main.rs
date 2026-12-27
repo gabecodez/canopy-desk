@@ -6,6 +6,7 @@ mod browser;
 mod commands;
 mod guide;
 mod input;
+mod instance;
 mod model;
 mod overlay;
 mod ripple;
@@ -99,6 +100,7 @@ enum Update {
 struct JobResult(u64, Update);
 
 struct Desk {
+    instance: instance::Instance,
     input: Enigo,
     screen: Area,
     overlay: Overlay,
@@ -217,7 +219,7 @@ fn approvals(prefs: &Value, sensitive: bool) -> bool {
 }
 
 impl Desk {
-    fn new(ctx: &egui::Context, smoke: bool) -> Result<Self> {
+    fn new(ctx: &egui::Context, smoke: bool, instance: instance::Instance) -> Result<Self> {
         let input = Enigo::new(&enigo::Settings {
             linux_delay: 2,
             ..Default::default()
@@ -265,6 +267,7 @@ impl Desk {
         let ready = model::installed();
         let page = initial_page(&prefs, smoke);
         Ok(Self {
+            instance,
             input,
             screen: Area(0, 0, w, h),
             overlay: Overlay::new()?,
@@ -1284,6 +1287,14 @@ impl Desk {
         Ok(())
     }
     fn tick(&mut self, ctx: &egui::Context) -> Result<()> {
+        if self.instance.requested() {
+            ctx.send_viewport_cmd(View::Minimized(false));
+            ctx.send_viewport_cmd(View::Visible(true));
+            self.previous = None;
+            if self.page == Page::Bubble && (self.available() || self.mic == Mic::Hearing) {
+                self.page = Page::Desk;
+            }
+        }
         while let Ok(keys) = self.shortcuts.try_recv() {
             self.keys(keys)?;
         }
@@ -1766,6 +1777,9 @@ fn run() -> Result<()> {
     if std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("wayland") {
         bail!("Canopy requires an X11 desktop session.");
     }
+    let Some(instance) = instance::Instance::acquire()? else {
+        return Ok(());
+    };
     let smoke = arg == "--smoke";
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -1785,7 +1799,7 @@ fn run() -> Result<()> {
     eframe::run_native(
         "Canopy",
         options,
-        Box::new(move |cc| Ok(Box::new(Desk::new(&cc.egui_ctx, smoke)?))),
+        Box::new(move |cc| Ok(Box::new(Desk::new(&cc.egui_ctx, smoke, instance)?))),
     )
     .map_err(|e| anyhow!(e.to_string()))
 }

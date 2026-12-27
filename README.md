@@ -14,6 +14,8 @@ Preview builds. Windows is unsigned and requires the Microsoft Visual C++ x64 ru
 
 ## First launch
 
+Canopy runs one desktop instance per user. Opening it again brings back the existing panel without starting a second microphone listener. The operating system releases the lock on exit, including after a crash.
+
 On first launch of 0.9, choose dark mode, launch listening and spoken replies. **Listen when Canopy opens** is selected by default on a new installation. The mic stays closed until you choose the voice lesson or start listening. To keep it off, clear launch listening and choose **Skip · Open Canopy**. Preferences are saved on this device.
 
 **Start voice lesson** dims the desktop. The pointer explains each step. Wait for **Listening**, then speak or press the matching button. Lesson input can only advance the practice grid or leave the lesson. It cannot click anything in your apps. The mic closes at the end of practice. Choose **Start listening** or **Open Canopy** to finish.
@@ -40,7 +42,7 @@ Choose **Settings → General → Practice with mic** to repeat the lesson witho
 
 Say **move five two** to point directly using two to four numbers. **Mark one** remembers the current position and **return one** moves there. Slots 1–9 store fixed positions until **clear marks** or quit.
 
-The active cursor stays yellow and full-size from the button to the target and back. At the click, the cursor hops twice with a heart and sparkles. A soft ripple travels across the primary display. Only the animated cursor returns. The system pointer stays at the target unless you move it. Only the initial splash samples up to 172 × 172 screen points around the click in memory. Canopy never sends that sample to a model. The wider wave uses no screen capture. On macOS it uses existing screen permission. Disable **Smooth pointer and click ripple** for instant movement without sampling and a static thinking indicator.
+The active cursor stays yellow and full-size from the button to the target and back. At the click, the cursor hops twice with a heart and sparkles. One glossy ripple expands from the click to the farthest corner of the primary display. Only the animated cursor returns. The system pointer stays at the target unless you move it. For refraction near the click, Canopy temporarily samples up to 172 × 172 screen points in memory. On macOS this uses existing screen permission. As the ripple expands, translucent highlights and shadows continue over the live desktop. Canopy never enlarges the sample or sends it to a model. Disable **Smooth pointer and click ripple** for instant movement without sampling and a static thinking indicator.
 
 While Canopy works, its cursor tilts and the audio bars turn into a thought bubble. Watch the microphone status before answering a prompt.
 

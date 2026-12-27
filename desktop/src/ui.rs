@@ -1234,7 +1234,7 @@ impl Desk {
                 change|=self.option(ui,"listen_on_start","Listen when Canopy opens",true);
                 ui.label(RichText::new("Nearby speech can give commands. Say “stop” or press Esc to stop listening.").color(colors.dim));
                 change|=self.option(ui,"motion","Smooth pointer and click ripple",true);
-                ui.label(RichText::new("The ripple crosses the screen. Only the small splash at the click uses a temporary screen sample.").color(colors.dim));
+                ui.label(RichText::new("One ripple crosses the screen. Canopy briefly samples a small area around the click.").color(colors.dim));
                 ui.separator();
                 change|=self.option(ui,"read_aloud","Read replies and prompts aloud",true);
                 change|=self.option(ui,"natural_voice","Jenny (Dioco) · Natural voice",true);
