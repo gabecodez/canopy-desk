@@ -10,6 +10,8 @@ use walkdir::WalkDir;
 pub struct App {
     pub name: String,
     pub path: PathBuf,
+    normalized: String,
+    chars: usize,
 }
 
 fn key(s: &str) -> String {
@@ -134,13 +136,13 @@ pub fn discover() -> Vec<App> {
                 continue;
             }
             if let Some(name) = entry(&path) {
-                if !name.chars().any(char::is_control) && !key(&name).is_empty() {
-                    entries.push(App { name, path });
+                if let Some(app) = App::new(name, path) {
+                    entries.push(app);
                 }
             }
         }
     }
-    entries.sort_by_key(|a| a.name.to_lowercase());
+    entries.sort_by_cached_key(|a| a.name.to_lowercase());
     entries
 }
 
@@ -149,18 +151,28 @@ pub fn matches(catalog: &[App], query: &str) -> Vec<App> {
     if q.is_empty() {
         return vec![];
     }
+    // Exact names always suppress fuzzy results, including duplicate installs.
+    let exact: Vec<_> = catalog
+        .iter()
+        .filter(|app| app.normalized == q)
+        .take(6)
+        .cloned()
+        .collect();
+    if !exact.is_empty() {
+        return exact;
+    }
+    let chars = q.chars().count();
     let mut scores: Vec<_> = catalog
         .iter()
         .filter_map(|app| {
-            let n = key(&app.name);
-            let score = if n == q {
-                100
-            } else if q.len() >= 2 && n.starts_with(&q) {
+            let n = &app.normalized;
+            let score = if q.len() >= 2 && n.starts_with(&q) {
                 95
             } else if q.len() >= 3 && n.contains(&q) {
                 90
-            } else if q.len() > 4 {
-                (strsim::normalized_levenshtein(&q, &n) * 88.) as u8
+            } else if q.len() > 4 && chars.min(app.chars) * 88 >= chars.max(app.chars) * 62 {
+                // Even a perfect overlap cannot recover the length difference.
+                (strsim::normalized_levenshtein(&q, n) * 88.) as u8
             } else {
                 0
             };
@@ -168,16 +180,24 @@ pub fn matches(catalog: &[App], query: &str) -> Vec<App> {
         })
         .collect();
     scores.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-    let exact = scores.first().is_some_and(|s| s.0 == 100);
-    scores
-        .into_iter()
-        .take_while(|(s, _)| !exact || *s == 100)
-        .take(6)
-        .map(|(_, a)| a.clone())
-        .collect()
+    scores.into_iter().take(6).map(|(_, a)| a.clone()).collect()
 }
 
 impl App {
+    fn new(name: String, path: PathBuf) -> Option<Self> {
+        let normalized = key(&name);
+        if normalized.is_empty() || name.chars().any(char::is_control) {
+            return None;
+        }
+        let chars = normalized.chars().count();
+        Some(Self {
+            name,
+            path,
+            normalized,
+            chars,
+        })
+    }
+
     pub fn launch(&self) -> Result<()> {
         ensure!(
             entry(&self.path).as_ref() == Some(&self.name),
@@ -204,16 +224,25 @@ mod tests {
     use super::*;
     #[test]
     fn names() {
-        let apps = ["LibreOffice Calc", "LibreOffice", "Ink and Paper"].map(|s| App {
-            name: s.into(),
-            path: "/dev/null".into(),
-        });
+        let apps = ["LibreOffice Calc", "LibreOffice", "Ink and Paper"]
+            .map(|s| App::new(s.into(), "/dev/null".into()).unwrap());
         assert_eq!(matches(&apps, "libre office").len(), 1);
         assert_eq!(matches(&apps, "libre office")[0].name, "LibreOffice");
         assert_eq!(matches(&apps, "liberal office")[0].name, "LibreOffice");
         assert_eq!(matches(&apps, "the ink and paper")[0].name, "Ink and Paper");
         assert_eq!(matches(&apps, "libre").len(), 2);
         assert!(matches(&apps, "unknown program").is_empty());
+    }
+    #[test]
+    fn duplicate_installs_and_unicode_corrections() {
+        let apps = ["Eclair Pro", "Éclair", "É clair", "Éclair Pro", "Eclair"]
+            .map(|s| App::new(s.into(), s.into()).unwrap());
+        let exact = matches(&apps, "éCLAIR");
+        assert_eq!(exact.len(), 2);
+        assert_eq!(exact[1].name, "É clair");
+        assert_eq!(matches(&apps, "écliar").len(), 0);
+        assert_eq!(matches(&apps, "éclaii")[0].name, "Éclair");
+        assert!(matches(&apps, "!!!").is_empty());
     }
     #[cfg(target_os = "linux")]
     #[test]

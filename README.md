@@ -16,6 +16,8 @@ Preview builds. Windows is unsigned. macOS is ad-hoc signed and unnotarized. Sys
 
 Click the character in the floating panel to **keep listening**. An unknown command or a pause leaves the session on. Listening pauses during approval and while Canopy speaks or acts. Click again, say **stop** between commands or press **F10** to stop. There is no wake word. Nearby speech can trigger actions. A microphone failure ends the session.
 
+**Want to check what Canopy heard?** The floating panel previews speech as you talk. Open the full panel to see longer phrases. In Settings, turn on **Review spoken actions before running** to confirm commands like clicks, keystrokes and dictation. Stop and cancel still work immediately. Use **Edit** to fix a misheard request before sending it again. The keyboard button also opens a missed command for editing when there is no unsent draft.
+
 **Prefer to type?** Click the keyboard beside the character. Choose **Command** and type a request such as “open LibreOffice” or “find a blue umbrella on Amazon”. Press Enter or click **Send**. Typing stops listening. An unrecognized command stays in the field so you can edit it. For shortcuts or dictation, switch to the target app within 1.8 seconds. You can type “show grid”, then “zoom 5”, then “move 2” as separate commands.
 
 Choose **Ask** for a question or **Screen task** for a direction such as “find the search box”. Both use your selected model and require approval. Screen tasks also require approval for every proposed action.
@@ -49,7 +51,7 @@ Open **Settings → Talk button** to choose a function key, right modifier or su
 - **Local server** connects to your own loopback Chat Completions endpoint, including Ollama. Ensure your server processes requests locally.
 - **Hosted API** uses an HTTPS vision provider and a session-only key. Only this mode requires a provider account. Check the endpoint and costs.
 
-Say **assist find the search box**. F9 approves sharing the desktop, goal and action history with your selected model for up to 12 rounds. Each proposed step requires separate approval. Check focus and pointer location before approving. Models can misread screens. Avoid terminals, password prompts and private notifications. F10 cannot undo past actions or recall requests. Use a single display. On X11, capture can include all monitors in the same desktop.
+Say **assist find the search box**. F9 approves sharing the desktop, goal and action history with your selected model for up to 12 rounds. Each proposed step requires separate approval. A ring marks the proposed pointer target before the cursor moves. Use **Edit** to revise the goal and request fresh screen access, or press your talk button during a proposal to cancel it and start a new request. Check focus and pointer location before approving. Models can misread screens. Avoid terminals, password prompts and private notifications. F10 cannot undo past actions or recall requests. Use a single display. On X11, capture can include all monitors in the same desktop.
 
 The optional model files live in the .canopy-desk/vision-b13638 folder inside your home folder. Close the app before deleting that folder to reclaim space.
 

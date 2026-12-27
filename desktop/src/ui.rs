@@ -330,7 +330,9 @@ impl Desk {
             "F10 to stop"
         } else if self.page == Page::Review {
             "F9 approve    F10 cancel"
-        } else if !self.notice.is_empty() && compact {
+        } else if active && !self.preview.is_empty() {
+            &self.preview
+        } else if !self.notice.is_empty() && compact && !active {
             &self.notice
         } else if active {
             if self.hold {
@@ -383,6 +385,9 @@ impl Desk {
                 (1.5, INK),
             );
             if keyboard.clicked() {
+                if self.correction.is_some() && self.entry.is_empty() && !self.busy {
+                    self.edit_request();
+                }
                 self.end_voice();
                 self.page = Page::Desk;
                 self.focus_entry = true;
@@ -493,7 +498,9 @@ impl Desk {
         });
         ui.label(RichText::new(help).size(12.).color(DIM));
         ui.add_space(10.);
-        let message = if !self.response.is_empty() {
+        let message = if !self.preview.is_empty() {
+            self.preview.clone()
+        } else if !self.response.is_empty() {
             let count = (self.reply_at.elapsed().as_secs_f32() * 120.) as usize + 1;
             if self.motion() && count < self.response.chars().count() {
                 ui.ctx().request_repaint();
@@ -512,8 +519,17 @@ impl Desk {
             .inner_margin(14)
             .show(ui, |ui| {
                 ui.set_min_size(vec2(ui.available_width(), 71.));
-                egui::ScrollArea::vertical().max_height(82.).show(ui, |ui| {
-                    ui.label(RichText::new(message).size(15.).color(INK));
+                let editable = self.correction.is_some() && self.entry.is_empty() && !self.busy;
+                ui.horizontal_top(|ui| {
+                    if editable && pill(ui, "Edit", false).clicked() {
+                        self.edit_request();
+                    }
+                    egui::ScrollArea::vertical()
+                        .max_height(82.)
+                        .stick_to_bottom(!self.preview.is_empty())
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(message).size(15.).color(INK));
+                        });
                 });
             });
         ui.add_space(14.);
@@ -576,7 +592,7 @@ impl Desk {
                 }
             });
             ui.label(RichText::new("Click the pointer character to keep listening. Nearby speech can trigger actions. F10 stops.").small().color(DIM));
-            for (key,name,default) in [("pointer","Pointer commands only",false),("motion","Smooth pointer and animations",true),("read_aloud","Read replies aloud",true)]{
+            for (key,name,default) in [("pointer","Pointer commands only",false),("review_voice","Review spoken actions before running",false),("motion","Smooth pointer and animations",true),("read_aloud","Read replies aloud",true)]{
                 let mut flag=self.prefs[key].as_bool().unwrap_or(default);
                 if ui.checkbox(&mut flag,name).changed(){
                     if key=="pointer" || (key=="read_aloud" && self.speaking){self.stop();}
@@ -618,8 +634,9 @@ impl Desk {
                 if self.mode==2{ui.add(egui::TextEdit::singleline(&mut self.custom.token).password(true).hint_text("API key · this session only"));}
             }
             ui.label(&self.notice);
-            if pill(ui,&format!("Refresh {} installed apps",self.catalog.len()),false).clicked(){
-                self.catalog=apps::discover();
+            if ui.add_enabled_ui(!self.busy, |ui| pill(ui,&format!("Refresh {} installed apps",self.catalog.len()),false)).inner.clicked(){
+                self.end_voice();
+                self.refresh_apps(None);
             }
         });
         if change {
@@ -640,15 +657,21 @@ impl Desk {
             });
         ui.add_space(16.);
         ui.horizontal(|ui| {
-            if pill(ui, "F9    Approve", true).clicked() {
+            if pill(ui, "F9 Approve", true).clicked() {
                 if let Err(e) = self.approve() {
                     self.notice = e.to_string();
                 }
             }
+            if self.correction.is_some()
+                && self.entry.is_empty()
+                && pill(ui, "Edit", false).clicked()
+            {
+                self.edit_request();
+            }
             if pill(ui, "Skip", false).clicked() {
                 self.dismiss();
             }
-            if pill(ui, "F10    Stop", false).clicked() {
+            if pill(ui, "F10 Stop", false).clicked() {
                 self.stop();
             }
         });

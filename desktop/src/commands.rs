@@ -122,8 +122,14 @@ fn single(s: &str) -> Option<Value> {
     {
         return with_value("key", key, 30);
     }
-    let words: Vec<_> = cmd.split_whitespace().collect();
-    match words.as_slice() {
+    // No supported command takes more than five words.
+    let mut words = [""; 5];
+    let mut len = 0;
+    for word in cmd.split_whitespace() {
+        *words.get_mut(len)? = word;
+        len += 1;
+    }
+    match &words[..len] {
         ["scroll", dir, n, "times"] if matches!(*dir, "up" | "down") => {
             Some(json!({"action":format!("scroll {dir}"),"count":number(n)?}))
         }
@@ -145,14 +151,18 @@ fn search(s: &str) -> Option<Value> {
         .iter()
         .find_map(|p| s.strip_prefix(p))?;
     for site in ["amazon", "youtube", "wikipedia", "google", "maps"] {
-        let prefix = format!("{site} for ");
-        let tail = format!(" on {site}");
-        let suffix = format!(" at {site}");
-        let query = if let Some(q) = rest.strip_prefix(&prefix) {
-            q.to_string()
-        } else if let Some((item, extra)) =
-            rest.split_once(&tail).or_else(|| rest.split_once(&suffix))
+        let query = if let Some(q) = rest
+            .strip_prefix(site)
+            .and_then(|s| s.strip_prefix(" for "))
         {
+            q.to_string()
+        } else if let Some((item, extra)) = [" on ", " at "].iter().find_map(|pre| {
+            rest.match_indices(pre).find_map(|(i, _)| {
+                rest[i + pre.len()..]
+                    .strip_prefix(site)
+                    .map(|extra| (&rest[..i], extra))
+            })
+        }) {
             let extra = extra.strip_prefix(".com").unwrap_or(extra);
             if !extra.is_empty() && !extra.starts_with(' ') {
                 continue;
@@ -293,8 +303,11 @@ pub fn route(input: &str) -> Option<Value> {
         "find ",
     ]
     .iter()
-    .any(|p| input.to_lowercase().starts_with(p))
-    {
+    .any(|p| {
+        input
+            .get(..p.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(p))
+    }) {
         return with_value("ask", input, 2000);
     }
     None
@@ -324,6 +337,25 @@ mod tests {
             assert!(mode.parse("first\nsecond").is_none());
         }
     }
+    #[test]
+    fn route_boundaries_and_search_modifiers() {
+        assert_eq!(
+            route("move one two three four").unwrap()["cells"],
+            json!([1, 2, 3, 4])
+        );
+        assert!(route("move one two three four five").is_none());
+        assert_eq!(route("find jazz at youtube").unwrap()["site"], "youtube");
+        assert_eq!(
+            route("look for a mug on amazon.com that is blue").unwrap()["value"],
+            "blue mug"
+        );
+        assert_eq!(
+            route("WHY are leaves green?").unwrap()["value"],
+            "WHY are leaves green?"
+        );
+        assert!(route("ééééé").is_none());
+    }
+
     #[test]
     fn intent_boundaries() {
         assert_eq!(

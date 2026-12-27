@@ -14,7 +14,7 @@ cargo build --release --locked
 
 * `--verify` loads the bundled speech backend without recording. On Windows and Linux it also synthesizes a short sample without playing it.
 * `--check-app "LibreOffice"` prints matching desktop entries on a console build without launching them.
-* `--smoke` exercises missed commands, grid, pointer motion, panel, settings and review. Use only in a disposable display because it moves the pointer. Linux CI uses Xvfb.
+* `--smoke` exercises missed commands, grid, pointer motion, speech previews, panel, settings, review, cancellation and editing a proposed screen task. Use only in a disposable display because it moves the pointer. Linux CI uses Xvfb.
 * `--test-model` asks a sample text question using the optional local Qwen installation.
 
-The renderer owns command scheduling and approvals. The microphone reader sends 20 ms blocks through a bounded channel to a decoder. Short unknown phrases can be decoded again from memory with a restricted vocabulary. Recovered commands require approval. The model worker uses the endpoint approved for the task and a separate action validator. F10 invalidates outstanding work and stops further input.
+The renderer owns command scheduling and approvals. The microphone reader sends 20 ms blocks through a bounded channel to a decoder. The reader reuses returned blocks without waiting for the decoder. Only complete results enter the router. Optional Vosk partial results refresh the panel at most five times a second. The UI ignores stale audio events and cancelled model or catalog jobs. Short unknown phrases can be decoded again from memory with a restricted vocabulary. Recovered commands require approval. The model worker uses the endpoint approved for the task and a separate action validator. F10 invalidates outstanding work and stops further input.

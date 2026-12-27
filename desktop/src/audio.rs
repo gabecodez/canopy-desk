@@ -101,12 +101,13 @@ pub enum Job {
     Listen {
         hold: bool,
         pointer: bool,
-        apps: Vec<String>,
+        apps: Arc<[crate::apps::App]>,
     },
     Say(String),
 }
 pub enum Event {
     Started,
+    Preview(String),
     Heard(String, bool),
     Spoke,
     Error(String),
@@ -137,8 +138,8 @@ impl Audio {
                             hold,
                             pointer,
                             apps,
-                        } => b.listen(&control, hold, pointer, &apps, || {
-                            let _ = events.send((id, Event::Started));
+                        } => b.listen(&control, hold, pointer, &apps, |event| {
+                            let _ = events.send((id, event));
                         }),
                         Job::Say(text) => b.speak(&control, &text).map(|_| Event::Spoke),
                     },
@@ -335,13 +336,20 @@ impl Backend {
         control: &Control,
         hold: bool,
         pointer: bool,
-        apps: &[String],
-        started: impl FnOnce(),
+        apps: &[crate::apps::App],
+        notify: impl Fn(Event),
     ) -> Result<Event> {
         let stream = self.stream(true)?;
         let rate = stream.rate;
-        let words: Vec<String> = POINTER.iter().map(|s| s.to_string()).collect();
-        let rec = self.recognizer(rate, pointer.then_some(words.as_slice()))?;
+        let vocabulary = || POINTER.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let words = pointer.then(vocabulary);
+        let rec = self.recognizer(rate, words.as_deref())?;
+        // Preview support is optional. It must never affect the final command.
+        let partial = unsafe {
+            self.vosk
+                .get::<ResultFn>(b"vosk_recognizer_partial_result")
+                .ok()
+        };
         let (read, accept, result, finish): (Read, Accept, ResultFn, ResultFn) = unsafe {
             (
                 *self.pa.get(b"Pa_ReadStream")?,
@@ -355,9 +363,11 @@ impl Backend {
         let (tx, rx) = mpsc::sync_channel(100);
         let mut parts = vec![];
         let mut uncertain = false;
-        let mut history = Vec::new();
+        let (recycle, spare) = mpsc::sync_channel::<Vec<i16>>(8);
+        let mut history = (!pointer).then(Vec::new);
+        let mut last_preview = String::new();
         let limit = rate as usize * 6;
-        started();
+        notify(Event::Started);
         // Never wait for the decoder in the microphone thread. If the queue
         // overflows discard the incomplete command rather than guessing.
         thread::scope(|scope| -> Result<()> {
@@ -366,7 +376,7 @@ impl Backend {
                     if control.stop.load(Relaxed) {
                         return Ok(());
                     }
-                    let mut block = vec![0i16; frames];
+                    let mut block = spare.try_recv().unwrap_or_else(|_| vec![0i16; frames]);
                     ensure!(
                         unsafe { read(stream_ptr as Handle, block.as_mut_ptr(), frames as _) } == 0,
                         "Microphone dropped audio"
@@ -381,14 +391,35 @@ impl Backend {
                 ensure!(!hold, "Hold limit reached. Try a shorter command.");
                 Ok(())
             });
-            for block in rx {
-                if history.len() <= limit {
-                    history.extend_from_slice(&block);
+            for (index, block) in rx.into_iter().enumerate() {
+                if let Some(samples) = &mut history {
+                    if samples.len() + block.len() <= limit {
+                        samples.extend_from_slice(&block);
+                    } else {
+                        history = None;
+                    }
                 }
                 let status = unsafe { accept(rec.0, block.as_ptr(), frames as i32) };
+                let _ = recycle.try_send(block);
                 if status < 0 {
                     control.cancel();
                     bail!("Speech decoding failed");
+                }
+                // Sample the recognizer at most five times per second.
+                if status == 0 && index % 10 == 9 {
+                    if let Some(get) = &partial {
+                        let ptr = unsafe { get(rec.0) };
+                        if !ptr.is_null() {
+                            if let Some(preview) =
+                                preview_text(unsafe { CStr::from_ptr(ptr) }.to_bytes(), &parts)
+                            {
+                                if preview != last_preview {
+                                    last_preview.clone_from(&preview);
+                                    notify(Event::Preview(preview));
+                                }
+                            }
+                        }
+                    }
                 }
                 if status == 1 {
                     let (text, low) = transcript(result, &rec)?;
@@ -416,12 +447,10 @@ impl Backend {
             }
         }
         let text = parts.join(" ");
-        if !pointer
-            && !text.is_empty()
-            && history.len() <= limit
-            && commands::route(&text).is_none()
+        if let Some(history) =
+            history.filter(|_| !text.is_empty() && commands::route(&text).is_none())
         {
-            let mut grammar = words;
+            let mut grammar = vocabulary();
             grammar.extend(
                 [
                     "select all",
@@ -461,7 +490,7 @@ impl Backend {
                     )
             } {
                 for app in apps.iter().take(300) {
-                    let name = speech_name(app);
+                    let name = speech_name(&app.name);
                     if !name.is_empty()
                         && name.split_whitespace().all(|word| {
                             CString::new(word)
@@ -522,6 +551,19 @@ impl Backend {
         }
         Ok(())
     }
+}
+
+fn preview_text(bytes: &[u8], completed: &[String]) -> Option<String> {
+    let data: Value = serde_json::from_slice(bytes).ok()?;
+    let part = data["partial"].as_str()?.trim();
+    let mut text = completed.join(" ");
+    if !part.is_empty() {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(part);
+    }
+    Some(text)
 }
 
 fn transcript(get: ResultFn, r: &Owned) -> Result<(String, bool)> {
@@ -653,6 +695,7 @@ pub fn synthesize(text: &str) -> Result<(u32, Vec<i16>)> {
 
 #[cfg(test)]
 mod tests {
+    use super::preview_text;
     #[test]
     fn retry_cannot_disarm_listening() {
         for phrase in [
@@ -675,6 +718,18 @@ mod tests {
             "libre office writer"
         );
         assert_eq!(super::speech_name("PaperPlane-3D"), "paper plane 3d");
+    }
+
+    #[test]
+    fn previews_are_display_only() {
+        let prior = ["type".to_owned()];
+        assert_eq!(
+            preview_text(br#"{"partial":" hello world "}"#, &prior).unwrap(),
+            "type hello world"
+        );
+        assert_eq!(preview_text(br#"{"partial":""}"#, &prior).unwrap(), "type");
+        assert_eq!(preview_text(br#"{"text":"click"}"#, &[]), None);
+        assert_eq!(preview_text(b"bad", &[]), None);
     }
 
     #[test]
