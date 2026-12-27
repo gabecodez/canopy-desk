@@ -101,7 +101,7 @@ impl Glide {
     pub fn point(&self) -> ((i32, i32), bool) {
         let dx = (self.to.0 - self.from.0) as f32;
         let dy = (self.to.1 - self.from.1) as f32;
-        let duration = (0.14 + dx.hypot(dy) / 6800.).min(0.41);
+        let duration = (0.24 + dx.hypot(dy) / 4500.).min(0.60);
         let t = if self.animate {
             (self.start.elapsed().as_secs_f32() / duration).min(1.)
         } else {
@@ -113,7 +113,7 @@ impl Glide {
                 self.from.0 + (dx * ease).round() as i32,
                 self.from.1 + (dy * ease).round() as i32,
             ),
-            t >= 1.,
+            !self.animate || self.start.elapsed().as_secs_f32() >= duration + 0.065,
         )
     }
 }

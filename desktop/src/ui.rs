@@ -169,52 +169,120 @@ fn pointer_friend(
         })
         .clicked()
 }
+#[derive(Default)]
+pub(super) struct PanelLayout {
+    requested: Vec2,
+    target: Option<(i32, i32)>,
+    actual: Vec2,
+    scale: f32,
+    passthrough: bool,
+    retry_at: Option<Instant>,
+    pin_at: Option<Instant>,
+}
+
+fn panel_size(page: Page, screen: Vec2) -> Vec2 {
+    let room = (screen - vec2(16., 32.)).max(vec2(1., 1.));
+    let wanted = match page {
+        Page::Bubble => COMPACT,
+        Page::Desk => vec2(428., 410.),
+        Page::Settings => vec2(428., 635.),
+        Page::Review => vec2(448., 330.),
+    };
+    wanted.min(room)
+}
+
+fn panel_origin(anchor: egui::Pos2, size: Vec2, screen: Vec2) -> egui::Pos2 {
+    pos2(
+        (anchor.x - size.x).clamp(0., (screen.x - size.x).max(0.)),
+        anchor.y.clamp(0., (screen.y - size.y - 12.).max(0.)),
+    )
+}
+
+// Keep the target marker outside the review panel whenever there is room.
+fn avoid_target(mut rect: Rect, screen: Vec2, point: egui::Pos2) -> Rect {
+    if !rect.expand(26.).contains(point) {
+        return rect;
+    }
+    let left = point.x - 34.;
+    let right = screen.x - point.x - 34.;
+    if left.max(right) >= 355. {
+        let width = rect.width().min(left.max(right));
+        let x = if left > right {
+            8.
+        } else {
+            screen.x - width - 8.
+        };
+        rect.min.x = x;
+        rect.max.x = x + width;
+    } else {
+        let above = point.y - 38.;
+        let below = screen.y - point.y - 38.;
+        if above.max(below) >= 250. {
+            let h = rect.height().min(above.max(below));
+            let y = if above > below {
+                12.
+            } else {
+                screen.y - h - 12.
+            };
+            rect.min.y = y;
+            rect.max.y = y + h;
+        }
+    }
+    rect
+}
+
 impl Desk {
     fn layout_window(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        #[cfg(target_os = "linux")]
-        let compact = self.page == Page::Bubble;
         let screen = ctx.input(|i| i.viewport().monitor_size.unwrap_or(vec2(1280., 800.)));
         let current = ctx.input(|i| i.viewport().outer_rect);
-        let size = match self.page {
-            Page::Bubble => COMPACT,
-            Page::Desk => vec2(414., 422.),
-            Page::Settings => vec2(414., 600.),
-            Page::Review => vec2(
-                414.,
-                if matches!(&self.pending, Some(Approval::Launch(choices)) if choices.len()>1)
-                    || self.review.len() > 160
-                {
-                    420.
-                } else {
-                    320.
-                },
-            ),
-        }
-        .min(screen - vec2(16., 26.));
-        // Keep the render loop alive while the desktop is exposed for a
-        // screenshot or action. A minimized window can stop receiving redraws.
-        let transparent = (self.visual && self.pending.is_none())
-            || !self.queue.is_empty()
-            || self.glide.is_some();
-        if self.previous != Some(self.page) || transparent != self.transparent {
-            self.transparent = transparent;
-            #[cfg(not(target_os = "linux"))]
-            ctx.send_viewport_cmd(View::MousePassthrough(transparent));
-            let x = self.prefs["x"]
+        let actual = ctx.input(|i| i.screen_rect().size());
+        let scale = ctx.pixels_per_point();
+        let size = panel_size(self.page, screen);
+        let anchor = pos2(
+            self.prefs["x"]
                 .as_f64()
-                .unwrap_or((screen.x - COMPACT.x - 24.) as f64) as f32;
-            let y = self.prefs["y"].as_f64().unwrap_or(42.) as f32;
-            let anchor = if self.previous.is_none() {
-                pos2(x + COMPACT.x, y)
-            } else {
-                current.map_or(pos2(x + COMPACT.x, y), |r| r.right_top())
-            };
-            let origin = pos2(
-                (anchor.x - size.x).clamp(0., (screen.x - size.x).max(0.)),
-                anchor.y.clamp(0., (screen.y - size.y - 12.).max(0.)),
-            );
+                .map_or(screen.x - 24., |x| x as f32 + COMPACT.x),
+            self.prefs["y"].as_f64().unwrap_or(42.) as f32,
+        );
+        let mut panel = Rect::from_min_size(panel_origin(anchor, size, screen), size);
+        let target = self.review_target();
+        if let Some((x, y)) = target {
+            let factor = if cfg!(target_os = "macos") { 1. } else { scale };
+            panel = avoid_target(panel, screen, pos2(x as f32 / factor, y as f32 / factor));
+        }
+        let size = panel.size();
+        let now = Instant::now();
+        let passthrough = self.capturing || !self.queue.is_empty() || self.glide.is_some();
+        let changed = self.previous != Some(self.page)
+            || target != self.layout.target
+            || self.layout.requested != size
+            || self.layout.scale != scale;
+        let resized = self.layout.actual != actual;
+        let transition =
+            self.capturing != self.transparent || self.layout.passthrough != passthrough;
+
+        // Muffin can discard a pre-map ABOVE request. Reassert it after mapping
+        // and across focus changes without activating the panel.
+        if changed || transition || self.layout.pin_at.is_none_or(|t| now >= t) {
+            ctx.send_viewport_cmd(View::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+            self.layout.pin_at = Some(later(if changed { 150 } else { 1800 }));
+        }
+
+        // Native resizing is asynchronous. Keep the launcher's right edge
+        // fixed and retry if the WM leaves the old compact size in place.
+        let mismatch = (actual - size).abs().max_elem() > 1.;
+        if changed || (mismatch && self.layout.retry_at.is_none_or(|t| now >= t) && !self.dragging)
+        {
+            let origin = panel.min;
             ctx.send_viewport_cmd(View::InnerSize(size));
             ctx.send_viewport_cmd(View::OuterPosition(origin));
+            self.layout.retry_at = Some(later(350));
+            ctx.request_repaint();
+        }
+        if changed || transition || resized {
+            self.transparent = self.capturing;
+            #[cfg(not(target_os = "linux"))]
+            ctx.send_viewport_cmd(View::MousePassthrough(passthrough));
             #[cfg(target_os = "linux")]
             if let Ok(handle) = frame.window_handle() {
                 let id = match handle.as_raw() {
@@ -222,22 +290,30 @@ impl Desk {
                     RawWindowHandle::Xcb(x) => x.window.get(),
                     _ => 0,
                 };
-                let scale = ctx.pixels_per_point();
+                // Apply the shape to the delivered native size. Recompute it on
+                // every resize, including changes in scale and screen bounds.
+                let radius: f32 = if self.page == Page::Bubble { 40. } else { 28. };
                 let _ = overlay::clip(
                     id,
-                    if transparent {
+                    if self.transparent {
                         0
                     } else {
-                        (size.x * scale).round() as _
+                        (actual.x * scale).round() as _
                     },
-                    (size.y * scale).round() as _,
-                    ((if compact { 40. } else { 28. }) * scale) as _,
-                    !transparent && matches!(self.page, Page::Desk | Page::Settings),
+                    (actual.y * scale).round() as _,
+                    (radius.min(actual.min_elem() / 2.) * scale).floor() as _,
+                    passthrough,
+                    !passthrough && matches!(self.page, Page::Desk | Page::Settings),
                     self.focus_entry && self.page == Page::Desk,
                 );
             }
             let _ = frame;
             self.previous = Some(self.page);
+            self.layout.requested = size;
+            self.layout.target = target;
+            self.layout.actual = actual;
+            self.layout.scale = scale;
+            self.layout.passthrough = passthrough;
             ctx.request_repaint();
         }
         if self.dragging && !ctx.input(|i| i.pointer.primary_down()) {
@@ -259,6 +335,18 @@ impl Desk {
             0.3
         };
         let face = Rect::from_center_size(r.right_center() - vec2(33., 0.), Vec2::splat(64.));
+        if let Some(origin) = ui.input(|i| i.viewport().inner_rect.map(|r| r.min)) {
+            let tip = origin + face.center().to_vec2() - vec2(16.8, 18.5);
+            let scale = if cfg!(target_os = "macos") {
+                1.
+            } else {
+                ui.ctx().pixels_per_point()
+            };
+            self.mascot_tip = Some((
+                (tip.x * scale).round() as i32,
+                (tip.y * scale).round() as i32,
+            ));
+        }
         let label = if self.page == Page::Review {
             "Approve request".into()
         } else if self.busy {
@@ -430,7 +518,10 @@ impl Desk {
                 self.persist();
             }
         }
-        if pointer_friend(ui, face, active, self.speaking, level, self.motion()) {
+        if self.glide.as_ref().is_some_and(|g| g.animate) {
+            p.circle_filled(face.center(), 28., INK);
+            p.circle_stroke(face.center(), 15., (2., MINT));
+        } else if pointer_friend(ui, face, active, self.speaking, level, self.motion()) {
             if self.pending.is_some() {
                 self.stop();
             } else {
@@ -439,7 +530,12 @@ impl Desk {
         }
     }
     fn desk_ui(&mut self, ui: &mut Ui) {
-        ui.add_space(6.);
+        let short = self.layout.actual.y < 390.;
+        if short {
+            ui.spacing_mut().item_spacing.y = 5.;
+        } else {
+            ui.add_space(6.);
+        }
         ui.horizontal(|ui| {
             for (mode, label) in [
                 (EntryMode::Command, "Command"),
@@ -461,11 +557,15 @@ impl Desk {
             ),
             EntryMode::Ask => (
                 "Why does rain smell good?",
-                "F9 sends only your question to the selected model.",
+                if self.mode == 0 {
+                    "Ask Qwen on this device."
+                } else {
+                    "F9 sends your question to the selected model."
+                },
             ),
             EntryMode::Screen => (
                 "Find the search box",
-                "Review screen sharing and approve each step with F9.",
+                "Review screen sharing and proposed clicks or typing.",
             ),
         };
         ui.horizontal(|ui| {
@@ -496,8 +596,10 @@ impl Desk {
                 }
             }
         });
-        ui.label(RichText::new(help).size(12.).color(DIM));
-        ui.add_space(10.);
+        if !short {
+            ui.label(RichText::new(help).size(12.).color(DIM));
+            ui.add_space(6.);
+        }
         let message = if !self.preview.is_empty() {
             self.preview.clone()
         } else if !self.response.is_empty() {
@@ -516,25 +618,26 @@ impl Desk {
         egui::Frame::new()
             .corner_radius(18)
             .fill(FOAM)
-            .inner_margin(14)
+            .inner_margin(if short { 8 } else { 14 })
             .show(ui, |ui| {
-                ui.set_min_size(vec2(ui.available_width(), 71.));
+                ui.set_min_size(vec2(ui.available_width(), if short { 35. } else { 71. }));
                 let editable = self.correction.is_some() && self.entry.is_empty() && !self.busy;
                 ui.horizontal_top(|ui| {
                     if editable && pill(ui, "Edit", false).clicked() {
                         self.edit_request();
                     }
                     egui::ScrollArea::vertical()
-                        .max_height(82.)
+                        .max_height(if short { 40. } else { 82. })
                         .stick_to_bottom(!self.preview.is_empty())
                         .show(ui, |ui| {
                             ui.label(RichText::new(message).size(15.).color(INK));
                         });
                 });
             });
-        ui.add_space(14.);
-        ui.horizontal(|ui| {
+        ui.add_space(if short { 3. } else { 10. });
+        ui.horizontal_wrapped(|ui| {
             if pill(ui, "Settings", true).clicked() {
+                self.end_voice();
                 self.page = Page::Settings;
             }
             if pill(
@@ -591,8 +694,8 @@ impl Desk {
                     if ui.selectable_label(selected,name).clicked(){self.stop();self.prefs["activation"]=json!(value);change=true;}
                 }
             });
-            ui.label(RichText::new("Click the pointer character to keep listening. Nearby speech can trigger actions. F10 stops.").small().color(DIM));
-            for (key,name,default) in [("pointer","Pointer commands only",false),("review_voice","Review spoken actions before running",false),("motion","Smooth pointer and animations",true),("read_aloud","Read replies aloud",true)]{
+            ui.label(RichText::new("F10 stops listening. Nearby speech can trigger actions. Changes to launch listening apply the next time you open Canopy.").small().color(DIM));
+            for (key,name,default) in [("listen_on_start","Listen when Canopy opens",true),("pointer","Pointer commands only",false),("review_voice","Review spoken actions and every screen step",false),("motion","Smooth pointer and animations",true),("read_aloud","Read replies aloud",true)]{
                 let mut flag=self.prefs[key].as_bool().unwrap_or(default);
                 if ui.checkbox(&mut flag,name).changed(){
                     if key=="pointer" || (key=="read_aloud" && self.speaking){self.stop();}
@@ -644,10 +747,17 @@ impl Desk {
         }
     }
     fn review_ui(&mut self, ui: &mut Ui) {
+        let buttons = if ui.available_width() < 352. {
+            110.
+        } else {
+            62.
+        };
         egui::ScrollArea::vertical()
-            .max_height((ui.available_height() - 65.).max(40.))
+            .id_salt("review details")
+            .auto_shrink([false, true])
+            .max_height((ui.available_height() - buttons).max(40.))
             .show(ui, |ui| {
-                ui.label(RichText::new(&self.review).size(16.));
+                ui.add(egui::Label::new(RichText::new(&self.review).size(16.)).wrap());
                 if let Some(Approval::Launch(choices)) = &self.pending {
                     for (i, a) in choices.iter().enumerate() {
                         ui.selectable_value(&mut self.selected, i, &a.name);
@@ -655,8 +765,8 @@ impl Desk {
                     }
                 }
             });
-        ui.add_space(16.);
-        ui.horizontal(|ui| {
+        ui.add_space(12.);
+        ui.horizontal_wrapped(|ui| {
             if pill(ui, "F9 Approve", true).clicked() {
                 if let Err(e) = self.approve() {
                     self.notice = e.to_string();
@@ -706,6 +816,8 @@ impl eframe::App for Desk {
             self.after_visual = false;
             self.visual = false;
             self.glide = None;
+            self.capturing = false;
+            self.overlay.restore_cursor();
             self.busy = false;
             self.notice = e.to_string();
         }
@@ -714,6 +826,10 @@ impl eframe::App for Desk {
         }
         self.layout_window(ctx, frame);
         let compact = self.page == Page::Bubble;
+        if !compact && self.layout.actual.y < 120. && self.layout.requested.y > 120. {
+            ctx.request_repaint_after(Duration::from_millis(16));
+            return;
+        }
         if self.transparent {
             ctx.request_repaint_after(Duration::from_millis(if self.busy { 40 } else { 10 }));
             return;
@@ -728,7 +844,12 @@ impl eframe::App for Desk {
             self.header(ui, compact);
             if !compact {
                 match self.page {
-                    Page::Desk => self.desk_ui(ui),
+                    Page::Desk => {
+                        egui::ScrollArea::vertical()
+                            .id_salt("desk body")
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| self.desk_ui(ui));
+                    }
                     Page::Review => self.review_ui(ui),
                     Page::Settings => self.settings_ui(ui),
                     _ => (),
@@ -753,5 +874,32 @@ impl eframe::App for Desk {
     }
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_leaves_room_for_target() {
+        let point = pos2(224., 162.);
+        let rect = Rect::from_min_size(pos2(168., 20.), vec2(448., 328.));
+        let placed = avoid_target(rect, vec2(640., 360.), point);
+        assert!(!placed.expand(24.).contains(point));
+        assert!(placed.right() <= 640. && placed.width() >= 355.);
+    }
+    #[test]
+    fn panels_fit_at_screen_edges() {
+        for screen in [vec2(1280., 720.), vec2(640., 360.), vec2(360., 480.)] {
+            for page in [Page::Bubble, Page::Desk, Page::Review, Page::Settings] {
+                let size = panel_size(page, screen);
+                for anchor in [pos2(0., -45.), pos2(1896., 1024.)] {
+                    let origin = panel_origin(anchor, size, screen);
+                    assert!(origin.x >= 0. && origin.y >= 0.);
+                    assert!(origin.x + size.x <= screen.x && origin.y + size.y <= screen.y);
+                }
+            }
+        }
     }
 }

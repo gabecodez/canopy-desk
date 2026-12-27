@@ -198,6 +198,10 @@ impl App {
         })
     }
 
+    pub fn exact(&self, query: &str) -> bool {
+        self.normalized == key(query.trim_start_matches("the "))
+    }
+
     pub fn launch(&self) -> Result<()> {
         ensure!(
             entry(&self.path).as_ref() == Some(&self.name),

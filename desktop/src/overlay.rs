@@ -22,6 +22,59 @@ impl Area {
     }
 }
 
+// Pixel runs of the panel character, relative to its hot spot. The X11
+// window shape and the other platforms' transparent viewport share this art.
+fn cursor_runs(mut run: impl FnMut(i32, i32, i32, bool)) {
+    let outline = [
+        (0, 0),
+        (34, 15),
+        (19, 20),
+        (27, 33),
+        (19, 38),
+        (11, 24),
+        (3, 34),
+    ];
+    let inside = |x: i32, y: i32| {
+        let mut hit = false;
+        let mut a = outline[outline.len() - 1];
+        for b in outline {
+            // Test pixel centers without dividing and rounding away the tip.
+            let (lo, hi) = if a.1 <= b.1 { (a, b) } else { (b, a) };
+            if (lo.1..hi.1).contains(&y)
+                && (2 * (x - lo.0) + 1) * (hi.1 - lo.1) < (2 * (y - lo.1) + 1) * (hi.0 - lo.0)
+            {
+                hit = !hit;
+            }
+            a = b;
+        }
+        hit
+    };
+    for y in 0..38 {
+        let mut start = 0;
+        let mut previous = None;
+        for x in 0..=35 {
+            let eye = ((6..9).contains(&x) && (11..16).contains(&y))
+                || ((12..15).contains(&x) && (13..18).contains(&y));
+            let pixel = if inside(x, y) {
+                Some(
+                    !eye && [(2, 0), (-2, 0), (0, 2), (0, -2)]
+                        .iter()
+                        .all(|(dx, dy)| inside(x + dx, y + dy)),
+                )
+            } else {
+                None
+            };
+            if pixel != previous {
+                if let Some(light) = previous {
+                    run(start, y, x - start, light);
+                }
+                start = x;
+                previous = pixel;
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod native {
     use super::*;
@@ -29,6 +82,7 @@ mod native {
         connection::Connection,
         protocol::{
             shape::{self, SK, SO},
+            xfixes::ConnectionExt as _,
             xproto::*,
         },
         rust_connection::RustConnection,
@@ -59,6 +113,7 @@ mod native {
         w: i32,
         h: i32,
         r: i32,
+        passthrough: bool,
         focusable: bool,
         request_focus: bool,
     ) -> Result<()> {
@@ -74,6 +129,22 @@ mod native {
             &rounded(w, h, r),
         )?
         .check()?;
+        // A visible panel can pass input through while Canopy acts underneath.
+        if passthrough {
+            shape::rectangles(
+                &c,
+                SO::SET,
+                SK::INPUT,
+                ClipOrdering::UNSORTED,
+                id,
+                0,
+                0,
+                &[],
+            )?
+            .check()?;
+        } else {
+            shape::mask(&c, SO::SET, SK::INPUT, id, 0, 0, x11rb::NONE)?.check()?;
+        }
         use x11rb::properties::WmHints;
         WmHints {
             input: Some(focusable),
@@ -95,16 +166,27 @@ mod native {
         root: u32,
         grid: Option<(Area, u32, u32)>,
         bubble: Option<(u32, u32)>,
+        cursor: Option<(u32, u32)>,
+        can_hide: bool,
+        hidden: bool,
     }
     impl Overlay {
         pub fn new() -> Result<Self> {
             let (c, n) = x11rb::connect(None)?;
             let root = c.setup().roots[n].root;
+            let can_hide = c
+                .xfixes_query_version(5, 0)
+                .ok()
+                .and_then(|v| v.reply().ok())
+                .is_some_and(|v| v.major_version >= 4);
             Ok(Self {
                 c,
                 root,
                 grid: None,
                 bubble: None,
+                cursor: None,
+                can_hide,
+                hidden: false,
             })
         }
         fn window(
@@ -168,12 +250,52 @@ mod native {
             self.c.free_pixmap(pix)?;
             Ok(())
         }
+        pub fn restore_cursor(&mut self) {
+            if self.hidden {
+                if let Ok(cookie) = self.c.xfixes_show_cursor(self.root) {
+                    if cookie.check().is_ok() {
+                        self.hidden = false;
+                    }
+                }
+            }
+            if let Some((id, pix)) = self.cursor.take() {
+                let _ = self.remove(id, pix);
+                let _ = self.c.flush();
+            }
+        }
+
         pub fn show(
             &mut self,
             _: &egui::Context,
             grid: Option<Area>,
             pointer: Option<(i32, i32)>,
+            traveling: Option<(i32, i32)>,
         ) -> Result<()> {
+            if let Some((x, y)) = traveling {
+                if self.cursor.is_none() {
+                    let (mut mask, mut light) = (vec![], vec![]);
+                    cursor_runs(|x, y, w, bright| {
+                        let line = rect(x, y, w, 1);
+                        mask.push(line);
+                        if bright {
+                            light.push(line);
+                        }
+                    });
+                    self.cursor = Some(self.window(Area(x, y, 35, 38), &mask, &light)?);
+                    if self.can_hide && !self.hidden {
+                        self.hidden = self.c.xfixes_hide_cursor(self.root)?.check().is_ok();
+                    }
+                }
+                self.c.configure_window(
+                    self.cursor.unwrap().0,
+                    &ConfigureWindowAux::new()
+                        .x(x)
+                        .y(y)
+                        .stack_mode(StackMode::ABOVE),
+                )?;
+            } else {
+                self.restore_cursor();
+            }
             if self.grid.map(|g| g.0) != grid {
                 if let Some((_, id, pix)) = self.grid.take() {
                     self.remove(id, pix)?;
@@ -253,25 +375,86 @@ mod native {
             Ok(())
         }
     }
+    impl Drop for Overlay {
+        fn drop(&mut self) {
+            self.restore_cursor();
+        }
+    }
 }
 #[cfg(target_os = "linux")]
 pub use native::{clip, Overlay};
 
 #[cfg(not(target_os = "linux"))]
-pub struct Overlay;
+#[derive(Default)]
+pub struct Overlay {
+    #[cfg(any(target_os = "macos", windows))]
+    hidden: bool,
+}
+
+// Balance one change to this UI thread's cursor display count. Other
+// applications keep their own system cursor settings.
+#[cfg(windows)]
+#[link(name = "user32")]
+extern "system" {
+    fn ShowCursor(show: i32) -> i32;
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGMainDisplayID() -> u32;
+    fn CGDisplayHideCursor(display: u32) -> i32;
+    fn CGDisplayShowCursor(display: u32) -> i32;
+}
+#[cfg(any(target_os = "macos", windows))]
+impl Drop for Overlay {
+    fn drop(&mut self) {
+        self.restore_cursor();
+    }
+}
 #[cfg(not(target_os = "linux"))]
 impl Overlay {
     pub fn new() -> Result<Self> {
-        Ok(Self)
+        Ok(Self::default())
+    }
+    pub fn restore_cursor(&mut self) {
+        #[cfg(windows)]
+        if self.hidden {
+            unsafe {
+                ShowCursor(1);
+            }
+            self.hidden = false;
+        }
+        #[cfg(target_os = "macos")]
+        if self.hidden && unsafe { CGDisplayShowCursor(CGMainDisplayID()) } == 0 {
+            self.hidden = false;
+        }
     }
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         grid: Option<Area>,
         pointer: Option<(i32, i32)>,
+        traveling: Option<(i32, i32)>,
     ) -> Result<()> {
         use egui::*;
-        if grid.is_none() && pointer.is_none() {
+        #[cfg(any(target_os = "macos", windows))]
+        if traveling.is_some() && !self.hidden {
+            #[cfg(target_os = "macos")]
+            {
+                self.hidden = unsafe { CGDisplayHideCursor(CGMainDisplayID()) } == 0;
+            }
+            #[cfg(windows)]
+            {
+                unsafe {
+                    ShowCursor(0);
+                }
+                self.hidden = true;
+            }
+        } else if traveling.is_none() {
+            self.restore_cursor();
+        }
+        if grid.is_none() && pointer.is_none() && traveling.is_none() {
             return Ok(());
         }
         let scale = if cfg!(target_os = "macos") {
@@ -324,6 +507,16 @@ impl Overlay {
                         );
                     }
                 }
+                if let Some((x, y)) = traveling {
+                    let tip = pos(x, y);
+                    cursor_runs(|x, y, w, bright| {
+                        p.rect_filled(
+                            Rect::from_min_size(tip + vec2(x as f32, y as f32), vec2(w as f32, 1.)),
+                            0,
+                            if bright { mint } else { ink },
+                        );
+                    });
+                }
                 if let Some((x, y)) = pointer {
                     for (width, c) in [(8., ink), (5., mint)] {
                         p.circle_stroke(pos(x, y), 16., (width, c));
@@ -338,6 +531,19 @@ impl Overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mascot_has_visible_eyes_and_tip() {
+        let mut sprite = [[None; 35]; 38];
+        cursor_runs(|x, y, w, light| {
+            sprite[y as usize][x as usize..(x + w) as usize].fill(Some(light));
+        });
+        assert_eq!(sprite[0][0], Some(false));
+        assert_eq!(sprite[1][0], Some(false));
+        assert_eq!(sprite[13][7], Some(false));
+        assert_eq!(sprite[15][13], Some(false));
+        assert_eq!(sprite[14][10], Some(true));
+        assert_eq!(sprite[37][34], None);
+    }
     #[test]
     fn precise_grid() {
         let a = Area(0, 0, 1366, 768);

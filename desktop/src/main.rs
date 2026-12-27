@@ -73,7 +73,8 @@ enum Approval {
 }
 enum Update {
     Apps(Vec<apps::App>),
-    Refreshed(Vec<apps::App>, Option<String>),
+    Refreshed(Vec<apps::App>, Option<(String, bool)>),
+    Captured,
     Progress(String),
     Installed,
     Warmed,
@@ -120,6 +121,9 @@ struct Desk {
     approved_api: Option<model::Api>,
     approved_pointer: Option<(i32, i32)>,
     transparent: bool,
+    capturing: bool,
+    mascot_tip: Option<(i32, i32)>,
+    layout: ui::PanelLayout,
     engine: Arc<Mutex<model::Engine>>,
     ready: bool,
     warm: bool,
@@ -166,6 +170,20 @@ fn describe_step(step: &Value, screen: Area) -> String {
         "key" => format!("Press {}", step["value"].as_str().unwrap_or_default()),
         _ => action.into(),
     }
+}
+
+fn listen_at_launch(prefs: &Value, smoke: bool) -> bool {
+    !smoke && prefs["listen_on_start"] != false
+}
+
+// Only the allowlisted local shortcuts can form a chain. Confirm chains
+// that insert clipboard text or write a file, even when recognition is clear.
+fn review_chain(step: &Value) -> bool {
+    step["steps"].as_array().is_some_and(|steps| {
+        steps
+            .iter()
+            .any(|s| matches!(s["value"].as_str(), Some("paste" | "save")))
+    })
 }
 
 impl Desk {
@@ -220,7 +238,7 @@ impl Desk {
             binding,
             audio: audio::Audio::new(),
             mic: Mic::Off,
-            continuous: false,
+            continuous: listen_at_launch(&prefs, smoke),
             hold: false,
             speaking: false,
             listen_at: Instant::now(),
@@ -249,6 +267,9 @@ impl Desk {
             approved_api: None,
             approved_pointer: None,
             transparent: false,
+            capturing: false,
+            mascot_tip: None,
+            layout: ui::PanelLayout::default(),
             engine: Arc::default(),
             ready,
             warm: false,
@@ -288,6 +309,8 @@ impl Desk {
         self.continuous = false;
     }
     fn stop(&mut self) {
+        self.overlay.restore_cursor();
+        self.capturing = false;
         self.stop.store(true, Relaxed);
         self.stop = Arc::default();
         self.serial += 1;
@@ -495,7 +518,14 @@ impl Desk {
         Ok(())
     }
     fn send_entry(&mut self) {
-        if self.entry.trim().is_empty() || self.busy || self.pending.is_some() || self.transparent {
+        if self.entry.trim().is_empty()
+            || self.busy
+            || self.pending.is_some()
+            || self.transparent
+            || self.glide.is_some()
+            || !self.queue.is_empty()
+            || self.visual
+        {
             return;
         }
         // Switching input sources must not reset a partially zoomed grid.
@@ -557,6 +587,7 @@ impl Desk {
             self.notice = "Pointer focus is on".into();
             return Ok(());
         }
+        let review = uncertain || (spoken && self.prefs["review_voice"] == true);
         let value = step["value"].as_str().unwrap_or("");
         self.notice = text.to_owned();
         match action {
@@ -565,9 +596,9 @@ impl Desk {
                 self.correction = Some((EntryMode::Command, text.into()));
                 let choices = apps::matches(&self.catalog, value);
                 if choices.is_empty() {
-                    self.refresh_apps(Some(value.into()));
+                    self.refresh_apps(Some((value.into(), review)));
                 } else {
-                    self.offer_apps(value, choices);
+                    self.offer_apps(value, choices, review)?;
                 }
             }
             "local" => {
@@ -599,10 +630,16 @@ impl Desk {
                 };
                 let mut url = url::Url::parse(url)?;
                 url.query_pairs_mut().append_pair(key, value);
-                self.ask(
-                    Approval::Search(url.into()),
-                    format!("Search {site} in your browser?\n\n{value}"),
-                );
+                if spoken || review {
+                    self.ask(
+                        Approval::Search(url.into()),
+                        format!("Search {site} in your browser?\n\n{value}"),
+                    );
+                } else {
+                    open::that_detached(url.as_str())?;
+                    self.correction = None;
+                    self.notice = format!("Opened {site}");
+                }
             }
             "ask" | "assist" => {
                 self.grid = None;
@@ -618,6 +655,13 @@ impl Desk {
                 if self.mode > 0 {
                     self.custom.check(self.mode == 1)?;
                 }
+                if !visual && self.mode == 0 && !review {
+                    self.history.clear();
+                    self.approved_api = None;
+                    self.visual = false;
+                    self.goal = value.into();
+                    return self.request_model();
+                }
                 self.correction = Some((
                     if visual {
                         EntryMode::Screen
@@ -632,7 +676,11 @@ impl Desk {
                     &self.custom.url
                 };
                 let what = if visual {
-                    "Share your screen, goal and history for up to 12 steps with"
+                    if self.prefs["review_voice"] == true {
+                        "Review each step. Share screen, goal and history for up to 12 steps with"
+                    } else {
+                        "Movement and scrolling can run automatically. Share screen, goal and history for up to 12 steps with"
+                    }
                 } else {
                     "Send only this question to"
                 };
@@ -645,10 +693,7 @@ impl Desk {
                     format!("{what} {target}?\n\n{value}"),
                 );
             }
-            _ if uncertain
-                || action == "sequence"
-                || (spoken && self.prefs["review_voice"] == true) =>
-            {
+            _ if review || review_chain(&step) => {
                 if self.prefs["pointer"] != true || !spoken {
                     self.correction = Some((EntryMode::Command, text.into()));
                 }
@@ -684,6 +729,7 @@ impl Desk {
                     && matches!(
                         action,
                         "key"
+                            | "sequence"
                             | "type"
                             | "click"
                             | "double click"
@@ -697,19 +743,25 @@ impl Desk {
         }
         Ok(())
     }
-    fn refresh_apps(&mut self, query: Option<String>) {
+    fn refresh_apps(&mut self, query: Option<(String, bool)>) {
         self.notice = "Checking installed apps…".into();
         self.job(move || Ok(Update::Refreshed(apps::discover(), query)));
     }
-    fn offer_apps(&mut self, query: &str, choices: Vec<apps::App>) {
+    fn offer_apps(&mut self, query: &str, choices: Vec<apps::App>, review: bool) -> Result<()> {
         if choices.is_empty() {
             self.notice = format!("App not found · {query}");
+        } else if !review && choices.len() == 1 && choices[0].exact(query) {
+            self.grid = None;
+            choices[0].launch()?;
+            self.correction = None;
+            self.notice = format!("Opened {}", choices[0].name);
         } else {
             self.ask(
                 Approval::Launch(choices),
                 format!("Open an app matching “{query}”?"),
             );
         }
+        Ok(())
     }
     fn enqueue(&mut self, step: Value, delay: u64) -> Result<()> {
         if delay == 1800 {
@@ -737,7 +789,10 @@ impl Desk {
         self.grid = None;
         self.ring = None;
         self.glide = Some(Glide {
-            from: self.input.location()?,
+            from: match self.mascot_tip {
+                Some(tip) => tip,
+                None => self.input.location()?,
+            },
             to,
             start: Instant::now(),
             click,
@@ -763,16 +818,20 @@ impl Desk {
         if let Some(pos) = target_point(step, self.screen) {
             return self.glide(pos, (a != "move").then(|| a.to_owned()));
         }
+        if matches!(a, "click" | "double click" | "right click") {
+            let target = match self.approved_pointer {
+                Some(pos) => pos,
+                None => self.input.location()?,
+            };
+            return self.glide(target, Some(a.into()));
+        }
         if matches!(a, "type" | "key") {
             ensure!(
                 !ctx.input(|i| i.focused),
                 "Focus the target app first, then try again"
             );
         }
-        if matches!(
-            a,
-            "scroll up" | "scroll down" | "click" | "right click" | "double click" | "mark"
-        ) {
+        if matches!(a, "scroll up" | "scroll down" | "mark") {
             if let Some(pos) = self.approved_pointer {
                 input::move_to(&mut self.input, pos)?;
             }
@@ -821,11 +880,16 @@ impl Desk {
             }
             self.update_job(update)?;
         }
+        let mut traveling = None;
         if let Some(ref glide) = self.glide {
             let (point, done) = glide.point();
             input::move_to(&mut self.input, point)?;
-            if self.motion() {
-                self.ring = Some((point, later(300)));
+            if glide.animate {
+                if done {
+                    self.ring = Some((point, later(240)));
+                } else {
+                    traveling = Some(point);
+                }
             }
             if done {
                 if let Some(a) = self.glide.take().unwrap().click {
@@ -859,8 +923,17 @@ impl Desk {
         } else {
             None
         };
+        let target = if self.pending.is_some() {
+            self.review_target()
+        } else {
+            self.ring.map(|r| r.0)
+        };
+        self.overlay.show(ctx, visible_grid, target, traveling)?;
+        Ok(())
+    }
+    fn review_target(&self) -> Option<(i32, i32)> {
         // Show the proposed target without moving the pointer before approval.
-        let target = match &self.pending {
+        match &self.pending {
             Some(Approval::Proposal(step, _)) => target_point(step, self.screen),
             Some(Approval::Direct(step, position))
                 if matches!(
@@ -874,10 +947,8 @@ impl Desk {
                     .or(*position)
             }
             Some(_) => None,
-            None => self.ring.map(|r| r.0),
-        };
-        self.overlay.show(ctx, visible_grid, target)?;
-        Ok(())
+            None => None,
+        }
     }
     fn job(&mut self, run: impl FnOnce() -> Result<Update> + Send + 'static) {
         self.busy = true;
@@ -904,17 +975,23 @@ impl Desk {
             "Thinking…"
         }
         .into();
+        self.capturing = visual;
+        let tx = self.tx.clone();
+        let serial = self.serial;
         self.job(move || {
-            let api = match approved {
-                None => engine.lock().unwrap().start(&stop)?,
-                Some(api) => api,
-            };
             let screen = if visual {
                 thread::sleep(Duration::from_millis(700));
                 ensure!(!stop.load(Relaxed), "Stopped");
-                Some(model::screenshot(on_device)?)
+                let image = model::screenshot(on_device)?;
+                let _ = tx.send(JobResult(serial, Update::Captured));
+                Some(image)
             } else {
                 None
+            };
+            ensure!(!stop.load(Relaxed), "Stopped");
+            let api = match approved {
+                None => engine.lock().unwrap().start(&stop)?,
+                Some(api) => api,
             };
             ensure!(!stop.load(Relaxed), "Stopped");
             Ok(Update::Reply(model::request(
@@ -933,11 +1010,16 @@ impl Desk {
             }
             Update::Refreshed(list, query) => {
                 self.catalog = list.into();
-                if let Some(value) = query {
-                    self.offer_apps(&value, apps::matches(&self.catalog, &value));
+                if let Some((value, review)) = query {
+                    self.offer_apps(&value, apps::matches(&self.catalog, &value), review)?;
                 } else {
                     self.notice = format!("Found {} apps", self.catalog.len());
                 }
+            }
+            Update::Captured => {
+                self.capturing = false;
+                self.notice = "Thinking…".into();
+                return Ok(());
             }
             Update::Progress(msg) => {
                 self.notice = msg;
@@ -963,6 +1045,14 @@ impl Desk {
                 if step["action"] == "done" {
                     self.visual = false;
                     self.reply(step["value"].as_str().unwrap_or("").to_owned());
+                } else if matches!(
+                    step["action"].as_str(),
+                    Some("move" | "scroll up" | "scroll down" | "wait")
+                ) && self.prefs["review_voice"] != true
+                {
+                    self.history.push(step.clone());
+                    self.after_visual = true;
+                    self.enqueue(step, 0)?;
                 } else {
                     self.correction = Some((EntryMode::Screen, self.goal.clone()));
                     let detail = format!(
@@ -993,6 +1083,7 @@ impl Desk {
 }
 impl Drop for Desk {
     fn drop(&mut self) {
+        self.overlay.restore_cursor();
         self.stop.store(true, Relaxed);
         self.audio.cancel();
         self.engine.lock().unwrap().close();
@@ -1054,7 +1145,7 @@ fn run() -> Result<()> {
             ))?)
             .with_inner_size(ui::COMPACT)
             .with_decorations(false)
-            .with_resizable(false)
+            .with_resizable(cfg!(target_os = "linux"))
             .with_always_on_top()
             .with_active(false)
             .with_transparent(true),
@@ -1104,8 +1195,9 @@ impl Desk {
             self.entry = "unrecognized draft".into();
             self.send_entry();
             assert!(!self.entry.is_empty());
-            self.entry = "find a blue umbrella on amazon".into();
-            self.send_entry();
+            self.entry.clear();
+            self.submit("find a blue umbrella on amazon", false, true)
+                .unwrap();
             assert!(matches!(self.pending, Some(Approval::Search(_))));
             self.edit_request();
             assert_eq!(self.entry, "find a blue umbrella on amazon");
@@ -1132,9 +1224,21 @@ impl Desk {
             self.smoke_stage = 5;
         }
         if self.smoke_stage == 5 && elapsed > 4150 {
+            self.prefs["review_voice"] = json!(false);
             self.submit("select all then copy", false, false).unwrap();
+            assert!(self.pending.is_none() && self.queue.len() == 2);
+            self.stop();
+            self.submit("select all then copy", true, true).unwrap();
             assert!(self.pending.is_some());
             self.dismiss();
+            self.submit("select all then paste", false, false).unwrap();
+            assert!(self.pending.is_some());
+            self.dismiss();
+            self.visual = true;
+            self.update_job(Update::Reply(json!({"action":"wait"})))
+                .unwrap();
+            assert!(self.pending.is_none() && self.queue.len() == 1 && self.after_visual);
+            self.stop();
             self.goal = "Select the search field".into();
             self.visual = true;
             self.update_job(Update::Reply(json!({"action":"click","x":350,"y":450})))
@@ -1158,6 +1262,21 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_and_routine_actions() {
+        assert!(listen_at_launch(&json!({}), false));
+        assert!(!listen_at_launch(&json!({"listen_on_start":false}), false));
+        assert!(!listen_at_launch(&json!({"listen_on_start":true}), true));
+        for (text, review) in [
+            ("copy", false),
+            ("select all then copy", false),
+            ("copy then paste", true),
+            ("bold then save", true),
+        ] {
+            assert_eq!(review_chain(&commands::route(text).unwrap()), review);
+        }
+    }
 
     #[test]
     fn approval_shows_exact_target_and_text() {
