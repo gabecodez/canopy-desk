@@ -76,6 +76,12 @@ enum Approval {
     },
     Proposal(Value, (i32, i32)),
 }
+enum GuessSource {
+    Typed,
+    Spoken,
+    // Preserve the ordinary recognition fallback when the model abstains.
+    Retry { candidate: String, uncertain: bool },
+}
 enum Update {
     Apps(Vec<apps::App>),
     Refreshed(Vec<apps::App>, Option<(String, bool)>),
@@ -84,7 +90,7 @@ enum Update {
     Installed,
     Warmed,
     Reply(Value),
-    Suggested(String, Option<String>, bool),
+    Suggested(String, Result<Option<String>>, GuessSource),
     Error(String),
 }
 struct JobResult(u64, Update);
@@ -636,14 +642,14 @@ impl Desk {
                 self.speaking = false;
                 self.notice = e;
             }
-            audio::Event::Heard(text, uncertain) => {
+            audio::Event::Heard(text, uncertain, original) => {
                 self.preview.clear();
                 self.mic = Mic::Off;
                 self.listen_at = later(45);
                 if text.is_empty() {
                     return Ok(());
                 }
-                self.submit(&text, uncertain, true)?;
+                self.submit(&text, uncertain, original.as_deref())?;
             }
         }
         Ok(())
@@ -664,7 +670,9 @@ impl Desk {
         self.end_voice();
         self.response.clear();
         let Some(step) = self.entry_mode.parse(&self.entry) else {
-            if self.entry_mode == EntryMode::Command && self.try_guess(self.entry.clone(), false) {
+            if self.entry_mode == EntryMode::Command
+                && self.try_guess(self.entry.clone(), GuessSource::Typed)
+            {
                 return;
             }
             self.notice = match self.entry_mode {
@@ -685,43 +693,73 @@ impl Desk {
             self.entry = text;
         }
     }
-    fn try_guess(&mut self, text: String, spoken: bool) -> bool {
+    fn try_guess(&mut self, text: String, source: GuessSource) -> bool {
+        let spoken = !matches!(source, GuessSource::Typed);
         if self.smoke
             || self.busy
             || !self.ready
             || self.prefs["suggest"] == false
             || (spoken && self.prefs["pointer"] == true)
             || text.len() > 256
-            || text.split_whitespace().count() < 2
+            || !text.chars().any(char::is_alphabetic)
+            || matches!(
+                text.trim(),
+                "[unk]" | "um" | "uh" | "the" | "a" | "approve" | "reject"
+            )
             || text.chars().any(char::is_control)
         {
             return false;
         }
         let engine = self.engine.clone();
         let stop = self.stop.clone();
+        let grid = self.grid.is_some();
         self.guessing = true;
         self.notice = "Checking for a matching command on this device…".into();
         if self.continuous {
             self.listen_for_controls(false);
         }
         self.job(move || {
-            let api = engine.lock().unwrap().start(&stop)?;
+            let alternative = match &source {
+                GuessSource::Retry { candidate, .. } if candidate.len() <= 256 => {
+                    Some(candidate.as_str())
+                }
+                _ => None,
+            };
+            let api = engine.lock().unwrap().start(&stop);
             ensure!(!stop.load(Relaxed), "Stopped");
-            let guess = model::suggest(&api, &text)?;
-            Ok(Update::Suggested(text, guess, spoken))
+            let guess = api.and_then(|api| model::suggest(&api, &text, alternative, grid));
+            Ok(Update::Suggested(text, guess, source))
         });
         true
     }
-    fn submit(&mut self, text: &str, uncertain: bool, spoken: bool) -> Result<()> {
+    fn submit(&mut self, text: &str, uncertain: bool, original: Option<&str>) -> Result<()> {
         let Some(step) = commands::route(text) else {
             self.correction = (!text.is_empty() && self.prefs["pointer"] != true)
                 .then(|| (EntryMode::Command, text.into()));
-            if !self.try_guess(text.into(), spoken) {
-                self.notice = format!("Unrecognized · {text}");
+            if !self.try_guess(text.into(), GuessSource::Spoken) {
+                self.notice = if !self.ready
+                    && self.prefs["suggest"] != false
+                    && self.prefs["pointer"] != true
+                {
+                    "Please try again. Install Qwen in Settings for command suggestions.".into()
+                } else {
+                    format!("Unrecognized · {text}")
+                };
             }
             return Ok(());
         };
-        self.dispatch(text, step, uncertain, spoken)
+        if commands::needs_guess(&step, text, uncertain)
+            && self.try_guess(
+                original.unwrap_or(text).into(),
+                GuessSource::Retry {
+                    candidate: text.into(),
+                    uncertain,
+                },
+            )
+        {
+            return Ok(());
+        }
+        self.dispatch(text, step, uncertain, true)
     }
     fn dispatch(&mut self, text: &str, step: Value, uncertain: bool, spoken: bool) -> Result<()> {
         self.correction = None;
@@ -765,7 +803,8 @@ impl Desk {
         }
         let tentative = uncertain
             && (matches!(action, "website" | "launch" | "move" | "path")
-                || (action == "click" && step["cell"].is_number())
+                || (matches!(action, "click" | "right click" | "double click")
+                    && step["cell"].is_number())
                 || (action == "key"
                     && matches!(step["value"].as_str(), Some("new tab" | "new window"))));
         let review = tentative
@@ -1025,17 +1064,11 @@ impl Desk {
         );
         self.grid = None;
         self.impact = None;
-        self.glide = Some(Glide {
-            from: match self.mascot_tip {
-                Some(tip) => tip,
-                None => self.input.location()?,
-            },
-            to,
-            start: Instant::now(),
-            click,
-            animate: self.motion(),
-            background: None,
-        });
+        let home = match self.mascot_tip.filter(|&p| self.screen.contains(p)) {
+            Some(tip) => tip,
+            None => self.input.location()?,
+        };
+        self.glide = Some(Glide::new(home, to, click, self.motion()));
         Ok(())
     }
     fn execute(&mut self, ctx: &egui::Context, step: &Value) -> Result<()> {
@@ -1049,7 +1082,10 @@ impl Desk {
                 ensure!(rect.2.min(rect.3) >= 36, "Already zoomed in");
                 self.grid = Some(rect);
             } else {
-                self.glide(rect.center(), (a == "click").then(|| a.to_owned()))?;
+                self.glide(
+                    rect.center(),
+                    matches!(a, "click" | "double click" | "right click").then(|| a.to_owned()),
+                )?;
             }
             return Ok(());
         }
@@ -1130,13 +1166,13 @@ impl Desk {
             self.overlay.show(ctx, None, None, None, None)?;
             return Ok(());
         }
+        if self.impact.as_ref().is_some_and(|wave| wave.phase() >= 1.) {
+            self.impact = None;
+        }
         let mut traveling = None;
-        if let Some(glide) = &mut self.glide {
-            // The previous frame removed the grid. Sample before drawing
-            // the moving sprite so a compositor cannot reflect it twice.
+        if let Some(glide) = self.glide.as_mut().filter(|_| self.impact.is_none()) {
             if glide.animate && glide.click.is_some() && glide.background.is_none() && !self.smoke {
                 glide.background = Some(self.overlay.sample(glide.to, self.screen));
-                glide.start = Instant::now();
             }
             let (point, done) = glide.point();
             input::move_to(&mut self.input, point)?;
@@ -1144,18 +1180,19 @@ impl Desk {
                 let flight = self.glide.take().unwrap();
                 if let Some(a) = flight.click {
                     input::click(&mut self.input, &a)?;
-                    self.impact = flight.background.map(ripple::Ripple::land);
+                    if let Some(background) = flight.background {
+                        self.impact = Some(background.land());
+                        // Keep input passthrough and stop controls active through
+                        // the bounce. The return leg can never click again.
+                        self.glide = Some(Glide::new(flight.to, flight.from, None, true));
+                    }
                 }
             } else {
                 traveling = Some(point);
             }
         }
         if let Some(wave) = &self.impact {
-            if wave.phase() >= 1. {
-                self.impact = None;
-            } else {
-                traveling = Some(wave.bounce());
-            }
+            traveling = Some(wave.bounce());
         }
         if self.glide.is_none() && self.impact.is_none() && Instant::now() >= self.next {
             if let Some(step) = self.queue.pop_front() {
@@ -1302,17 +1339,42 @@ impl Desk {
                 self.visual = false;
                 bail!("{e}");
             }
-            Update::Suggested(text, guess, spoken) => {
+            Update::Suggested(text, guess, source) => {
                 self.guessing = false;
                 self.cancel_controls();
-                self.warm = true;
-                if spoken || (self.entry_mode == EntryMode::Command && self.entry == text) {
-                    if let Some((name, step)) =
-                        guess.and_then(|name| commands::route(&name).map(|step| (name, step)))
+                self.busy = false;
+                self.warm |= guess.is_ok();
+                if !matches!(source, GuessSource::Typed)
+                    || (self.entry_mode == EntryMode::Command && self.entry == text)
+                {
+                    if let Some((name, step)) = guess
+                        .as_ref()
+                        .ok()
+                        .and_then(|item| item.as_ref())
+                        .and_then(|name| commands::route(name).map(|step| (name, step)))
                     {
                         self.correction = Some((EntryMode::Command, text.clone()));
-                        self.ask(Approval::Direct(step,None),format!("Did you mean “{name}”?\n\nYour request · {text}\nThis will run in the focused app."));
+                        let pos =
+                            if matches!(step["action"].as_str(), Some("scroll up" | "scroll down"))
+                            {
+                                Some(self.input.location()?)
+                            } else {
+                                None
+                            };
+                        self.ask(
+                            Approval::Direct(step, pos),
+                            format!("Did you mean “{name}”?\n\nYour request · {text}"),
+                        );
+                    } else if let GuessSource::Retry {
+                        candidate,
+                        uncertain,
+                    } = source
+                    {
+                        if let Some(step) = commands::route(&candidate) {
+                            return self.dispatch(&candidate, step, uncertain, true);
+                        }
                     } else {
+                        guess?;
                         self.notice =
                             format!("No matching command for “{text}”. Try Ask for questions.");
                     }
@@ -1426,12 +1488,32 @@ fn run() -> Result<()> {
         let mut engine = model::Engine::default();
         let api = engine.start(&AtomicBool::new(false))?;
         if arg == "--test-suggestion" {
-            let result = model::suggest(&api, "bring back the browser tab I just closed")?;
-            println!("Local suggestion: {result:?}");
-            ensure!(
-                result.as_deref() == Some("reopen tab"),
-                "Unexpected suggestion"
-            );
+            for (text, alt, grid, expected) in [
+                (
+                    "bring back the browser tab I just closed",
+                    None,
+                    false,
+                    Some("reopen tab"),
+                ),
+                (
+                    "go won word to the left",
+                    Some("previous word"),
+                    false,
+                    Some("previous word"),
+                ),
+                (
+                    "double klick on square five",
+                    None,
+                    true,
+                    Some("double click 5"),
+                ),
+                ("what is the weather tomorrow", None, false, None),
+            ] {
+                let start = Instant::now();
+                let result = model::suggest(&api, text, alt, grid)?;
+                println!("{text} -> {result:?} ({:?})", start.elapsed());
+                ensure!(result.as_deref() == expected, "Unexpected suggestion");
+            }
             return Ok(());
         }
         println!(
@@ -1486,7 +1568,8 @@ impl Desk {
             self.hear(audio::Event::Preview("click".into())).unwrap();
             assert!(self.queue.is_empty() && self.pending.is_none());
             for words in ["unrecognized utterance", "", "show grid"] {
-                self.hear(audio::Event::Heard(words.into(), false)).unwrap();
+                self.hear(audio::Event::Heard(words.into(), false, None))
+                    .unwrap();
                 assert!(self.continuous);
             }
             assert_eq!(self.queue.len(), 1);
@@ -1512,7 +1595,7 @@ impl Desk {
             assert!(!self.entry.is_empty());
             self.entry.clear();
             self.prefs["review_voice"] = json!(true);
-            self.submit("find a blue umbrella on amazon", false, true)
+            self.submit("find a blue umbrella on amazon", false, None)
                 .unwrap();
             assert!(matches!(self.pending, Some(Approval::Search(_))));
             self.edit_request();
@@ -1520,10 +1603,10 @@ impl Desk {
             assert!(self.pending.is_none() && self.queue.is_empty());
             self.entry.clear();
             self.prefs["review_voice"] = json!(true);
-            self.submit("click", false, true).unwrap();
+            self.submit("click", false, None).unwrap();
             assert!(matches!(self.pending, Some(Approval::Direct(..))));
             self.dismiss();
-            self.submit("open Zzzzzzzzz9999999", false, true).unwrap();
+            self.submit("open Zzzzzzzzz9999999", false, None).unwrap();
             assert!(self.busy);
             self.stop();
             self.grid = None;
@@ -1541,16 +1624,41 @@ impl Desk {
         }
         if self.smoke_stage == 5 && elapsed > 4150 {
             self.prefs["review_voice"] = json!(false);
-            self.submit("select all then copy", false, false).unwrap();
+            self.update_job(Update::Suggested(
+                "go won word left".into(),
+                Ok(Some("previous word".into())),
+                GuessSource::Spoken,
+            ))
+            .unwrap();
+            assert!(self.pending.is_some() && self.queue.is_empty());
+            self.dismiss();
+            self.update_job(Update::Suggested(
+                "old draft".into(),
+                Ok(Some("previous word".into())),
+                GuessSource::Typed,
+            ))
+            .unwrap();
+            assert!(self.pending.is_none() && self.queue.is_empty());
+            self.update_job(Update::Suggested(
+                "unclear".into(),
+                Ok(None),
+                GuessSource::Retry {
+                    candidate: "copy".into(),
+                    uncertain: true,
+                },
+            ))
+            .unwrap();
+            assert!(self.pending.is_none() && self.queue.is_empty());
+            self.submit("select all then copy", false, None).unwrap();
             assert!(self.pending.is_none() && self.queue.len() == 2);
             self.stop();
-            self.submit("select all then copy", true, true).unwrap();
+            self.submit("select all then copy", true, None).unwrap();
             assert!(self.pending.is_none() && self.queue.is_empty());
-            self.submit("select all then paste", false, false).unwrap();
+            self.submit("select all then paste", false, None).unwrap();
             assert!(self.pending.is_none() && self.queue.len() == 2);
             self.stop();
             self.prefs["review_voice"] = json!(true);
-            self.submit("copy", false, true).unwrap();
+            self.submit("copy", false, None).unwrap();
             self.controls = true;
             self.hear(audio::Event::Preview("approve".into())).unwrap();
             assert!(self.pending.is_some() && self.queue.is_empty());
@@ -1566,7 +1674,7 @@ impl Desk {
             self.stop();
             self.prefs["review_voice"] = json!(true);
             self.prefs["review_sensitive"] = json!(false);
-            self.submit("assist find a box", true, true).unwrap();
+            self.submit("assist find a box", true, None).unwrap();
             assert!(!self.busy && self.pending.is_none() && self.correction.is_some());
             self.stop();
             self.prefs["review_voice"] = json!(false);

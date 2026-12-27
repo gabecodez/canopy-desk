@@ -35,12 +35,12 @@ Choose **Settings → General → Practice with mic** to repeat the lesson witho
 
 1. **Show grid** divides your screen into three rows numbered 1–3, 4–6 and 7–9 from left to right.
 2. **Zoom five** puts a new grid inside the middle box. Zoom again for a smaller target.
-3. **Click two** clicks the center of the new top-middle box. **Move two** points there without clicking. Either command closes the grid.
+3. **Click two** clicks the center of the new top-middle box. Try **right click two** or **double click on two** for other mouse buttons and actions. **Move two** points there without clicking. Each command closes the grid.
 4. **Hide grid** cancels. **Show grid** resets to the whole screen.
 
 Say **move five two** to point directly using two to four numbers. **Mark one** remembers the current position and **return one** moves there. Slots 1–9 store fixed positions until **clear marks** or quit.
 
-The pointer travels from the panel to the target. A click triggers a bounce and a brief ripple. The effect samples up to 172 × 172 screen points locally around the target, holds pixels in memory and never sends them to a model. On Mac it uses existing screen permission. Turn off **Smooth pointer and click ripple** for instant movement without sampling. Some programs can display their own cursor. Use the primary display.
+The pointer glides from the panel button to the target, clicks, bounces with a brief ripple and glides back. Move-only commands leave it at the target. The effect samples up to 172 × 172 screen points locally around the target, holds pixels in memory and never sends them to a model. On Mac it uses existing screen permission. Turn off **Smooth pointer and click ripple** for instant movement without sampling. Some programs can display their own cursor. Use the primary display.
 
 ## Requests and approvals
 
@@ -53,7 +53,9 @@ The pointer travels from the panel to the target. A click triggers a bounce and 
 
 - Try **hello Canopy**, **what time is it**, **what day is it**, **how do I use the grid** or **what can you do**. These work without an AI download. Choose **Settings → General → Preview voice** to hear the bundled English voice. Turn off **Jenny (Dioco) · Natural voice** for the simpler offline voice, or **Read replies aloud** for silence. Generating a new spoken answer can take several seconds on a CPU.
 - Say **New York Times dot com** to open nytimes.com, **open a new tab** in the focused browser, or **open a new tab in Firefox** or **in Chrome** to choose the browser. Try **reopen closed tab**, **next tab**, **previous tab**, **go back**, **go forward**, **show downloads**, **zoom in** or **reset zoom**. Shortcuts act on the focused app.
-- With Qwen installed, an unfamiliar phrase can produce a suggested shortcut or grid command. You always review a suggestion before it runs. This uses only the on-device model and the phrase, without a screenshot. Disable **Suggest commands with local AI** in **Settings → Models** to turn this off.
+- For tabs and browser navigation, try **close this tab**, **switch to tab three**, **bookmark this page**, **hard refresh**, **find next** or **find previous**. Tab numbers 1–8 select a tab by position. In most browsers **tab nine** selects the last tab.
+- For editing, try **new document**, **save as**, **paste without formatting**, **previous word**, **next word**, **select previous word**, **select next word**, **start of line**, **end of line**, **select to start of line**, **select to end of line**, **start of document** or **end of document**. Use **next field**, **previous field** and **switch window** to navigate. The focused app determines what each shortcut does.
+- With Qwen installed, Canopy can infer a command from an unfamiliar phrase or a low-confidence shortcut. Try **bring back the browser tab I just closed**. You always review model suggestions before they run. The local model gets the phrase, an alternate transcription when available, and command choices based on whether the grid is open. It receives no audio or screenshot. Use **Warm up Qwen** to prepare the command list before speaking. Disable **Suggest commands with local AI** in **Settings → Models** to turn this off.
 - Say **open** followed by the installed app’s name. One exact match opens directly by default. For partial or multiple matches use the full name, or turn on routine approval to pick an app.
 - **Select everything then copy it** runs in the focused app. You can chain up to four editing, navigation or scrolling actions. A phrase beginning with **type** stays literal.
 - **Scroll down three times** accepts counts from one to nine.

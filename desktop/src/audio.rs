@@ -147,7 +147,7 @@ pub enum Job {
 pub enum Event {
     Started,
     Preview(String),
-    Heard(String, bool),
+    Heard(String, bool, Option<String>),
     Spoke,
     Control(Option<VoiceControl>),
     Error(String),
@@ -172,7 +172,7 @@ impl Audio {
             for (id, control, job) in requests {
                 if control.stop.load(Relaxed) {
                     if matches!(job, Job::Listen { .. }) {
-                        let _ = events.send((id, Event::Heard(String::new(), false)));
+                        let _ = events.send((id, Event::Heard(String::new(), false, None)));
                         wake.request_repaint();
                     }
                     continue;
@@ -627,7 +627,7 @@ impl Backend {
                         if unsafe { accept(retry.0, samples.as_ptr(), samples.len() as i32) } >= 0 {
                             let (candidate, _) = transcript(finish, &retry)?;
                             if valid_retry(&text, &candidate) {
-                                return Ok(Event::Heard(candidate, true));
+                                return Ok(Event::Heard(candidate, true, Some(text)));
                             }
                         }
                     }
@@ -637,8 +637,8 @@ impl Backend {
                         || matches!(action, None | Some("type" | "ask" | "assist" | "search")))
                 {
                     if let Some(second) = self.neural.transcribe(rate, samples) {
-                        if let Some((text, low)) = reconcile(&text, uncertain, &second) {
-                            return Ok(Event::Heard(text, low));
+                        if let Some((candidate, low)) = reconcile(&text, uncertain, &second) {
+                            return Ok(Event::Heard(candidate, low, low.then_some(text)));
                         }
                     }
                 }
@@ -692,6 +692,7 @@ impl Backend {
                 ]
                 .map(String::from),
             );
+            grammar.extend(commands::DIRECT_KEYS.iter().map(|s| s.to_string()));
             // Avoid logging unknown installed names or proposing partial names.
             if let Ok(find) = unsafe {
                 self.vosk
@@ -716,11 +717,11 @@ impl Backend {
             if unsafe { accept(retry.0, history.as_ptr(), history.len() as i32) } >= 0 {
                 let (candidate, _) = transcript(finish, &retry)?;
                 if can_recover(&candidate) {
-                    return Ok(Event::Heard(candidate, true));
+                    return Ok(Event::Heard(candidate, true, Some(text)));
                 }
             }
         }
-        Ok(Event::Heard(text, uncertain))
+        Ok(Event::Heard(text, uncertain, None))
     }
     // Control listening never sends transcripts to the command router.
     // During speech it runs beside playback and accepts interruptions only.
@@ -951,6 +952,8 @@ fn transcript(get: ResultFn, r: &Owned) -> Result<(String, bool)> {
 }
 
 const GRID_RETRY: &[&str] = &[
+    "right click",
+    "double click",
     "click",
     "move",
     "zoom",
@@ -985,7 +988,7 @@ fn target_vocabulary(text: &str) -> Option<&'static [&'static str]> {
         return None;
     }
     match first {
-        "click" | "move" | "zoom" => Some(GRID_RETRY),
+        "click" | "double" | "right" | "move" | "zoom" => Some(GRID_RETRY),
         "open" | "new" => Some(BROWSER_RETRY),
         "hello" | "hi" | "hey" | "the" | "thank" => Some(LOCAL_RETRY),
         _ if tail.len() <= 4
@@ -1011,7 +1014,7 @@ fn valid_retry(first: &str, candidate: &str) -> bool {
     };
     let first_word = first.split_whitespace().next().unwrap_or("");
     match step["action"].as_str() {
-        Some("click" | "zoom" | "move" | "path") => {
+        Some("click" | "right click" | "double click" | "zoom" | "move" | "path") => {
             let verb = candidate.split_whitespace().next().unwrap_or("");
             (first_word == verb || (verb == "move" && step["action"] == "path"))
                 && candidate.split_whitespace().count() == first.split_whitespace().count()

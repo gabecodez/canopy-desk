@@ -78,7 +78,7 @@ impl Desk {
                 self.mic = Mic::Hearing;
             }
             audio::Event::Preview(text) => self.preview = text,
-            audio::Event::Heard(text, _) => {
+            audio::Event::Heard(text, _, _) => {
                 self.preview.clear();
                 self.mic = Mic::Off;
                 self.listen_at = later(100);

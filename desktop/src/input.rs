@@ -142,28 +142,46 @@ fn side_button(button: usize) -> bool {
 pub struct Glide {
     pub from: (i32, i32),
     pub to: (i32, i32),
-    pub start: Instant,
+    start: Option<Instant>,
     pub click: Option<String>,
     pub animate: bool,
     pub background: Option<crate::ripple::Ripple>,
 }
 impl Glide {
-    pub fn point(&self) -> ((i32, i32), bool) {
+    pub fn new(from: (i32, i32), to: (i32, i32), click: Option<String>, animate: bool) -> Self {
+        Self {
+            from,
+            to,
+            start: None,
+            click,
+            animate,
+            background: None,
+        }
+    }
+    pub fn in_flight(&self) -> bool {
+        self.animate && self.start.is_some()
+    }
+    pub fn point(&mut self) -> ((i32, i32), bool) {
+        // Start on the first painted frame, after sampling or the landing bounce.
+        let elapsed = self.start.get_or_insert_with(Instant::now).elapsed();
+        self.sample(elapsed.as_secs_f32())
+    }
+    fn sample(&self, elapsed: f32) -> ((i32, i32), bool) {
         let dx = (self.to.0 - self.from.0) as f32;
         let dy = (self.to.1 - self.from.1) as f32;
-        let duration = (0.30 + dx.hypot(dy) / 3800.).min(0.72);
-        let t = if self.animate {
-            (self.start.elapsed().as_secs_f32() / duration).min(1.)
-        } else {
-            1.
-        };
+        let duration = (0.24 + dx.hypot(dy) / 3400.).min(0.68);
+        if !self.animate || elapsed >= duration || self.from == self.to {
+            return (self.to, true);
+        }
+        let t = elapsed / duration;
+        // Zero velocity and acceleration at both ends, independent of frame rate.
         let ease = t * t * t * (10. + t * (-15. + 6. * t));
         (
             (
                 self.from.0 + (dx * ease).round() as i32,
                 self.from.1 + (dy * ease).round() as i32,
             ),
-            !self.animate || self.start.elapsed().as_secs_f32() >= duration + 0.065,
+            false,
         )
     }
 }
@@ -206,7 +224,13 @@ pub fn execute(input: &mut Enigo, step: &Value) -> Result<()> {
             let shortcut = match value {
                 "copy" => 'c',
                 "cut" => 'x',
-                "paste" => 'v',
+                "close tab" => 'w',
+                "bookmark page" => 'd',
+                "hard refresh" => 'r',
+                "next match" | "previous match" => 'g',
+                "new document" => 'n',
+                "save as" => 's',
+                "paste plain text" | "paste" => 'v',
                 "undo" => 'z',
                 "save" => 's',
                 "find" => 'f',
@@ -247,6 +271,51 @@ pub fn execute(input: &mut Enigo, step: &Value) -> Result<()> {
                 "back" => (Some(Key::Alt), Key::LeftArrow),
                 "forward" => (Some(Key::Alt), Key::RightArrow),
                 "next tab" | "previous tab" => (Some(Key::Control), Key::Tab),
+                "previous field" => (None, Key::Tab),
+                "previous word" | "select previous word" | "next word" | "select next word" => (
+                    Some(if cfg!(target_os = "macos") {
+                        Key::Alt
+                    } else {
+                        Key::Control
+                    }),
+                    if value.ends_with("previous word") {
+                        Key::LeftArrow
+                    } else {
+                        Key::RightArrow
+                    },
+                ),
+                "start of line"
+                | "select to start of line"
+                | "end of line"
+                | "select to end of line" => {
+                    let start = value.ends_with("start of line");
+                    if cfg!(target_os = "macos") {
+                        (
+                            Some(modifier),
+                            if start {
+                                Key::LeftArrow
+                            } else {
+                                Key::RightArrow
+                            },
+                        )
+                    } else {
+                        (None, if start { Key::Home } else { Key::End })
+                    }
+                }
+                "start of document" | "end of document" => {
+                    let start = value == "start of document";
+                    let key = match (cfg!(target_os = "macos"), start) {
+                        (true, true) => Key::UpArrow,
+                        (true, false) => Key::DownArrow,
+                        (false, true) => Key::Home,
+                        (false, false) => Key::End,
+                    };
+                    (Some(modifier), key)
+                }
+                _ if matches!(value.as_bytes(), [b't', b'a', b'b', b' ', b'1'..=b'9']) => {
+                    (Some(modifier), Key::Unicode(value.as_bytes()[4] as char))
+                }
+                "switch window" if cfg!(target_os = "macos") => (Some(modifier), Key::Tab),
                 "switch window" => (Some(Key::Alt), Key::Tab),
                 _ if shortcut != '\0' => (Some(modifier), Key::Unicode(shortcut)),
                 _ => (
@@ -270,8 +339,20 @@ pub fn execute(input: &mut Enigo, step: &Value) -> Result<()> {
             if let Some(k) = modkey {
                 input.key(k, Press)?;
             }
-            let shift = matches!(value, "previous tab" | "reopen tab")
-                || (value == "redo" && !cfg!(windows))
+            let shift = matches!(
+                value,
+                "previous tab"
+                    | "reopen tab"
+                    | "previous field"
+                    | "previous match"
+                    | "save as"
+                    | "paste plain text"
+                    | "hard refresh"
+                    | "select next word"
+                    | "select previous word"
+                    | "select to start of line"
+                    | "select to end of line"
+            ) || (value == "redo" && !cfg!(windows))
                 || (value == "downloads" && cfg!(target_os = "macos"));
             let result = if shift {
                 input.key(Key::Shift, Press).and_then(|_| {
@@ -294,6 +375,21 @@ pub fn execute(input: &mut Enigo, step: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn glide_eases_in_and_out_without_overshooting() {
+        for (start, end) in [((20, 30), (1380, 30)), ((1380, 30), (20, 30))] {
+            let g = Glide::new(start, end, None, true);
+            assert_eq!(g.sample(0.), (start, false));
+            let samples: Vec<_> = (0..=64).map(|i| g.sample(i as f32 / 100.).0 .0).collect();
+            assert_eq!(samples[32], 700);
+            assert!(samples
+                .windows(2)
+                .all(|w| (w[1] - w[0]) * (end.0 - start.0) >= 0));
+            assert!((samples[4] - start.0).abs() < 5 && (samples[60] - end.0).abs() < 5);
+            assert_eq!(g.sample(1.), (end, true));
+            assert_eq!(Glide::new(start, end, None, false).sample(0.), (end, true));
+        }
+    }
     #[test]
     fn typing_shortcut_cannot_rearm_modifier_until_release() {
         let mut key = Modifier::default();

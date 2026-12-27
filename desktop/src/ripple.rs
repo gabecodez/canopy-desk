@@ -33,7 +33,7 @@ impl Ripple {
         self
     }
     pub fn phase(&self) -> f32 {
-        (self.start.elapsed().as_secs_f32() / 0.46).min(1.)
+        (self.start.elapsed().as_secs_f32() / 0.32).min(1.)
     }
     pub fn bounce(&self) -> (i32, i32) {
         let t = self.phase();

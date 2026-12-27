@@ -45,7 +45,31 @@ pub const KEYS: &[&str] = &[
     "end",
 ];
 
-fn number(word: &str) -> Option<usize> {
+// Voice and typed shortcuts do not widen the screen agent's key schema.
+pub const DIRECT_KEYS: &[&str] = &[
+    "close tab",
+    "bookmark page",
+    "hard refresh",
+    "next match",
+    "previous match",
+    "new document",
+    "save as",
+    "paste plain text",
+    "previous field",
+    "switch window",
+    "previous word",
+    "next word",
+    "select previous word",
+    "select next word",
+    "start of line",
+    "end of line",
+    "select to start of line",
+    "select to end of line",
+    "start of document",
+    "end of document",
+];
+
+pub(crate) fn number(word: &str) -> Option<usize> {
     NUMBERS
         .iter()
         .position(|&v| v == word)
@@ -122,6 +146,26 @@ fn single(s: &str) -> Option<Value> {
         "reopen the last tab" | "reopen closed tab" | "restore tab" | "undo close tab" => {
             "reopen tab"
         }
+        "close this tab" | "close the current tab" => "close tab",
+        "bookmark this page" | "add a bookmark" => "bookmark page",
+        "reload without cache" | "force reload" => "hard refresh",
+        "find next" | "next result" => "next match",
+        "find previous" | "previous result" => "previous match",
+        "create a new document" | "open a new document" => "new document",
+        "save a copy" => "save as",
+        "paste as plain text" | "paste without formatting" => "paste plain text",
+        "next field" => "tab",
+        "switch windows" | "switch apps" => "switch window",
+        "word left" | "go back one word" => "previous word",
+        "word right" | "go forward one word" => "next word",
+        "select the previous word" | "highlight previous word" => "select previous word",
+        "select the next word" | "highlight next word" => "select next word",
+        "go to the start of the line" | "beginning of line" => "start of line",
+        "go to the end of the line" => "end of line",
+        "select to the start of the line" => "select to start of line",
+        "select to the end of the line" => "select to end of line",
+        "top of document" | "beginning of document" => "start of document",
+        "bottom of document" => "end of document",
         "go back" | "go back a page" => "back",
         "go forward" | "go forward a page" => "forward",
         "show downloads" | "open downloads" => "downloads",
@@ -163,13 +207,7 @@ fn single(s: &str) -> Option<Value> {
         return Some(json!({"action":cmd}));
     }
     let key = strip(cmd, &["press the ", "press ", "hit "]);
-    if KEYS.contains(&key)
-        || (cfg!(windows)
-            && matches!(
-                key,
-                "back" | "forward" | "next tab" | "switch window" | "redo"
-            ))
-    {
+    if KEYS.contains(&key) || DIRECT_KEYS.contains(&key) {
         return with_value("key", key, 30);
     }
     // No supported command takes more than five words.
@@ -187,7 +225,16 @@ fn single(s: &str) -> Option<Value> {
         ["go", "to", "mark", slot] | ["return", "to", "mark", slot] => {
             Some(json!({"action":"return","slot":number(slot)?}))
         }
-        ["move" | "zoom" | "click", n] => Some(json!({"action":words[0],"cell":number(n)?})),
+        ["tab", n] | ["switch" | "go", "to", "tab", n] => {
+            with_value("key", &format!("tab {}", number(n)?), 5)
+        }
+        ["right" | "double", "click", n] | ["right" | "double", "click", "on", n] => {
+            Some(json!({"action":format!("{} click",words[0]), "cell":number(n)?}))
+        }
+        ["move", "to", n]
+        | ["zoom", "into" | "in", n]
+        | ["click", "on", n]
+        | ["move" | "zoom" | "click", n] => Some(json!({"action":words[0],"cell":number(n)?})),
         ["move", path @ ..] if (2..=4).contains(&path.len()) => {
             let cells: Option<Vec<_>> = path.iter().map(|word| number(word)).collect();
             Some(json!({"action":"path","cells":cells?}))
@@ -260,6 +307,24 @@ impl EntryMode {
             Self::Ask => route(&format!("ask {text}")),
             Self::Screen => route(&format!("assist {text}")),
         }
+    }
+}
+
+// Keep direct controls and literal payloads out of intent inference. A
+// politely phrased request can otherwise fall through to the question handler.
+pub fn needs_guess(step: &Value, text: &str, uncertain: bool) -> bool {
+    match step["action"].as_str() {
+        Some("ask") => {
+            let lower = text.to_ascii_lowercase();
+            ["can you ", "could you ", "would you "]
+                .iter()
+                .any(|p| lower.starts_with(p))
+        }
+        Some("key" | "scroll up" | "scroll down" | "show grid" | "hide grid" | "zoom") => uncertain,
+        Some("move" | "click" | "right click" | "double click") => {
+            uncertain && step["cell"].is_number()
+        }
+        _ => false,
     }
 }
 
@@ -369,6 +434,66 @@ pub fn route(input: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_ambiguous_commands_need_inference() {
+        for phrase in [
+            "stop",
+            "stop talking",
+            "cancel",
+            "type copy",
+            "ask can you copy",
+            "assist click here",
+            "what is the capital of France",
+            "open Firefox",
+        ] {
+            assert!(!needs_guess(&route(phrase).unwrap(), phrase, true));
+        }
+        for phrase in ["copy", "zoom five", "right click four", "scroll down"] {
+            let step = route(phrase).unwrap();
+            assert!(needs_guess(&step, phrase, true));
+            assert!(!needs_guess(&step, phrase, false));
+        }
+        let phrase = "could you bring back that page I just closed";
+        assert!(needs_guess(&route(phrase).unwrap(), phrase, false));
+    }
+    #[test]
+    fn expanded_commands_have_stable_actions() {
+        for &name in DIRECT_KEYS {
+            assert_eq!(
+                route(name),
+                Some(json!({"action":"key","value":name})),
+                "{name}"
+            );
+        }
+        for (spoken, canonical) in [
+            ("switch to tab four", "tab 4"),
+            ("go to tab nine", "tab 9"),
+            ("paste without formatting", "paste plain text"),
+            ("find next", "next match"),
+            ("zoom into five", "zoom 5"),
+            ("move to two", "move 2"),
+            ("click on one", "click 1"),
+        ] {
+            assert_eq!(route(spoken).unwrap(), route(canonical).unwrap());
+        }
+        assert_eq!(
+            route("double click on five"),
+            Some(json!({"action":"double click","cell":5}))
+        );
+        assert_eq!(
+            route("right click 3"),
+            Some(json!({"action":"right click","cell":3}))
+        );
+        for phrase in [
+            "tab 10",
+            "tab zero",
+            "double click ten",
+            "right click 0",
+            "close tab then copy",
+        ] {
+            assert!(route(phrase).is_none(), "{phrase}");
+        }
+    }
     #[test]
     fn typed_requests_keep_the_selected_intent() {
         for phrase in [

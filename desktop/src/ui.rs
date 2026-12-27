@@ -554,7 +554,7 @@ impl Desk {
                 self.persist();
             }
         }
-        if self.glide.as_ref().is_some_and(|g| g.animate) || self.impact.is_some() {
+        if self.glide.as_ref().is_some_and(Glide::in_flight) || self.impact.is_some() {
             p.circle_filled(face.center(), 28., INK);
             p.circle_stroke(face.center(), 15., (2., Color::from_rgb(169, 246, 179)));
         } else if pointer_friend(
@@ -667,7 +667,7 @@ impl Desk {
         } else {
             match self.entry_mode {
                 EntryMode::Command => {
-                    "Type “show grid” to point at a spot, or “open” followed by an app name."
+                    "Try “show grid” then “double click five”, or “switch to tab three”."
                 }
                 EntryMode::Ask => "Ask a question without sharing your screen.",
                 EntryMode::Screen => {
@@ -1123,7 +1123,7 @@ impl Desk {
                 change|=self.option(ui,"listen_on_start","Listen when Canopy opens",true);
                 ui.label(RichText::new("Nearby speech can give commands. Say “stop” or press Esc to stop listening.").color(colors.dim));
                 change|=self.option(ui,"motion","Smooth pointer and click ripple",true);
-                ui.label(RichText::new("The ripple uses nearby screen pixels in memory.").color(colors.dim));
+                ui.label(RichText::new("After a click, the pointer returns to its button. The ripple uses nearby screen pixels in memory.").color(colors.dim));
                 ui.separator();
                 change|=self.option(ui,"read_aloud","Read replies aloud",true);
                 change|=self.option(ui,"natural_voice","Jenny (Dioco) · Natural voice",true);
@@ -1173,7 +1173,7 @@ impl Desk {
             if local && self.mode!=0{self.mode=0;self.custom=model::Api::default();}
             ui.label(RichText::new("Local-only AI keeps questions and screen tasks on this device. Websites you request still open in your browser.").color(colors.dim));
             change|=self.option(ui,"suggest","Suggest commands with local AI",true);
-            ui.label(RichText::new("With Qwen installed, unfamiliar phrases can suggest a command. You always review it first.").color(colors.dim));
+            ui.label(RichText::new("When speech is unclear, Qwen can suggest a command on this device. You review each suggestion.").color(colors.dim));
             ui.separator();
             ui.label(RichText::new("Questions and screen tasks").strong());
                 let modes = ["On this device", "Local server", "Hosted API"];
@@ -1228,8 +1228,13 @@ impl Desk {
                                 self.notice = "Unloaded".into();
                             } else if self.ready {
                                 self.notice = "Starting Qwen…".into();
+                                let prime_commands = self.prefs["suggest"] != false;
                                 self.job(move || {
-                                    engine.lock().unwrap().start(&stop)?;
+                                    let api = engine.lock().unwrap().start(&stop)?;
+                                    if prime_commands && !stop.load(Relaxed) {
+                                        // Prime the shared command prefix without a user transcript.
+                                        model::suggest(&api, "show grid", None, false)?;
+                                    }
                                     Ok(Update::Warmed)
                                 });
                             } else {

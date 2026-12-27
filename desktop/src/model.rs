@@ -410,23 +410,77 @@ const GUESSES: &[&str] = &[
     "redo",
     "scroll up",
     "scroll down",
+    "bookmark page",
+    "next match",
+    "previous match",
+    "previous word",
+    "next word",
+    "select previous word",
+    "select next word",
+    "start of line",
+    "end of line",
+    "select to start of line",
+    "select to end of line",
+    "start of document",
+    "end of document",
+    "previous field",
+    "tab",
+    "switch window",
+    "new document",
+    "save as",
 ];
 
-pub fn suggest(api: &Api, text: &str) -> Result<Option<String>> {
+fn choices(grid: bool, request: &str) -> Vec<String> {
+    let mut options: Vec<_> = GUESSES.iter().map(|s| s.to_string()).collect();
+    // Keep the prompt small and never let a model manufacture coordinates.
+    // Conflicting numbers in the two transcripts require a fresh instruction.
+    let lower = request.to_ascii_lowercase();
+    let mut numbers = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter_map(crate::commands::number);
+    if let Some(n) = numbers.next().filter(|n| numbers.all(|other| other == *n)) {
+        if grid {
+            for verb in ["zoom", "move", "click", "double click", "right click"] {
+                options.push(format!("{verb} {n}"));
+            }
+        }
+        if lower.contains("tab") {
+            options.push(format!("tab {n}"));
+        }
+    }
+    options
+}
+
+pub fn suggest(
+    api: &Api,
+    text: &str,
+    alternative: Option<&str>,
+    grid: bool,
+) -> Result<Option<String>> {
     api.check(true)?;
     ensure!(
         api.name == "canopy" && !api.token.is_empty(),
         "Local model required"
     );
-    let schema = json!({"type":"object","properties":{"command":{"type":"string","enum":GUESSES}},"required":["command"],"additionalProperties":false});
+    let request = match alternative {
+        Some(alt) if alt != text => {
+            format!("Transcript: {text}\nPossible alternate hearing: {alt}")
+        }
+        _ => text.to_owned(),
+    };
+    let options = choices(grid, &request);
+    let schema = json!({"type":"object","properties":{"command":{"type":"string","enum":options}},"required":["command"],"additionalProperties":false});
     let body = json!({"model":api.name,"messages":[
-        {"role":"system","content":format!("Match the user's request to one exact desktop command from {GUESSES:?}. Use none for a question, unrelated speech, or ambiguous intent. A closed browser page can be restored with reopen tab. Return a JSON object with key command.")},
-        {"role":"user","content":text}],
-        "response_format":{"type":"json_schema","json_schema":{"name":"intent","strict":true,"schema":schema}},"temperature":0,"max_tokens":32});
+        {"role":"system","content":format!("Infer one desktop command from a possibly misheard request. Allow similar sounding words. Use none for questions, unrelated speech, negation, multiple actions, or unclear intent. Restore a closed browser page with reopen tab. Return JSON with key command. Choices: {}",options.join(", "))},
+        {"role":"user","content":request}],
+        "response_format":{"type":"json_schema","json_schema":{"name":"intent","strict":true,"schema":schema}},"cache_prompt":true,"temperature":0,"max_tokens":32});
     let response = post(api, &body)?;
     let answer: Value = serde_json::from_str(&response)?;
     let command = answer["command"].as_str().unwrap_or("none");
-    Ok((command != "none" && GUESSES.contains(&command)).then(|| command.to_string()))
+    Ok(
+        (command != "none" && options.iter().any(|option| option == command))
+            .then(|| command.to_string()),
+    )
 }
 
 // A new completion has no conversation state. Pass only the goal, current
@@ -657,13 +711,23 @@ mod tests {
                 Some("key" | "show grid" | "hide grid" | "scroll up" | "scroll down")
             ));
         }
+        for choice in choices(true, "square five").into_iter().skip(GUESSES.len()) {
+            let step = crate::commands::route(&choice).unwrap();
+            assert_eq!(step["cell"], 5);
+            assert!(!choices(false, "square five").contains(&choice));
+        }
+        assert_eq!(choices(true, "click three or four").len(), GUESSES.len());
+        assert_eq!(choices(true, "click something").len(), GUESSES.len());
+        assert!(choices(false, "tab 4").contains(&"tab 4".into()));
         assert!(suggest(
             &Api {
                 url: "https://example.org".into(),
                 name: "canopy".into(),
                 token: "test".into()
             },
-            "example"
+            "example",
+            None,
+            false
         )
         .is_err());
     }
