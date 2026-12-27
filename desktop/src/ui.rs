@@ -137,7 +137,7 @@ fn pointer_friend(
     button
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(if active {
-            "Stop listening"
+            "Stop"
         } else {
             "Listen continuously until clicked again or Esc"
         })
@@ -215,6 +215,15 @@ impl Desk {
         let mut size = panel_size(self.page, screen);
         if self.tutorial.is_some() {
             size.y = size.y.min(470.);
+        } else if self.page == Page::Review
+            && matches!(
+                self.pending,
+                Some(Approval::Direct(..) | Approval::Search(_))
+            )
+            && self.review.chars().count() < 75
+            && size.x >= 435.
+        {
+            size.y = size.y.min(244.);
         }
         let anchor = pos2(
             self.prefs["x"]
@@ -801,80 +810,160 @@ impl Desk {
         } else {
             "Start listening"
         };
-        egui::ScrollArea::vertical().id_salt(("setup",self.tutorial)).auto_shrink([false,true]).show(ui,|ui|{
-            ui.spacing_mut().item_spacing.y=6.;
-            if let Some(step)=self.tutorial{
-                ui.label(RichText::new("Practice with your mouse   ·   Mic off").strong().color(colors.dim));
-                let (title,instruction)=match step {
-                    0=>("1   “Show grid”","Say “show grid” to divide your screen into nine boxes. The star is in box 5. Say “zoom five” to get closer."),
-                    1=>("2   “Click two”","Box 5 now has its own nine boxes. The star is in the top middle. Say “click two” to click it."),
-                    _=>("3   Where the click lands","5 → 2   You zoomed into box 5 and clicked the center of box 2 inside it. The star marks the click."),
+        egui::ScrollArea::vertical()
+            .id_salt(("setup", self.tutorial))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                self.setup_body(ui, replay, colors, finish);
+            });
+    }
+    fn setup_body(&mut self, ui: &mut Ui, replay: bool, colors: Palette, finish: &str) {
+        ui.spacing_mut().item_spacing.y = 6.;
+        if let Some(step) = self.tutorial {
+            ui.label(
+                RichText::new("Practice with your mouse   ·   Mic off")
+                    .strong()
+                    .color(colors.dim),
+            );
+            let (title,instruction)=match step {
+                    0=>("1   Find box 5","Say “show grid” to divide your screen into nine boxes. The star is in box 5. Say “zoom five” to get closer."),
+                    1=>("2   Click inside box 5","Box 5 now has its own nine boxes. The star is in the top middle. Say “click two” to click it."),
+                    _=>("3   Where the click lands","You zoomed into box 5 and clicked the center of box 2 inside it. The star marks the click."),
                 };
-                ui.label(RichText::new(title).size(23.).strong());
-                ui.add_sized([ui.available_width(),62.],egui::Label::new(RichText::new(instruction).size(16.)).wrap());
-                ui.add_space(5.);
-                let (rect,response)=ui.allocate_exact_size(vec2(ui.available_width(),216.),Sense::click());
-                let painter=ui.painter();
-                let cell=|r:Rect,n:usize| {
-                    let size=r.size()/3.;
-                    Rect::from_min_size(r.min+vec2(((n-1)%3) as f32*size.x, ((n-1)/3) as f32*size.y),size)
-                };
-                let goal=if step==1 {2} else {5};
-                for n in 1..=9{
-                    let r=cell(rect,n).shrink(2.);
-                    painter.rect_filled(r,10, if n==goal {colors.mint} else {colors.foam});
-                    if step==2 && n==5 {continue;}
-                    painter.text(r.min+vec2(10.,7.),Align2::LEFT_TOP,n,FontId::proportional(16.),colors.ink);
+            ui.label(RichText::new(title).size(23.).strong());
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), 62.),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.label(RichText::new(instruction).size(16.));
+                },
+            );
+            ui.add_space(5.);
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 216.), Sense::click());
+            let painter = ui.painter();
+            let cell = |r: Rect, n: usize| {
+                let size = r.size() / 3.;
+                Rect::from_min_size(
+                    r.min + vec2(((n - 1) % 3) as f32 * size.x, ((n - 1) / 3) as f32 * size.y),
+                    size,
+                )
+            };
+            let goal = if step == 1 { 2 } else { 5 };
+            for n in 1..=9 {
+                let r = cell(rect, n).shrink(2.);
+                painter.rect_filled(r, 10, if n == goal { colors.mint } else { colors.foam });
+                if step == 2 && n == 5 {
+                    continue;
                 }
-                let inner=cell(rect,5);
-                if step==2{
-                    for n in 1..=9 {
-                        painter.rect_stroke(cell(inner,n).shrink(2.),4,(1.,colors.dim),egui::StrokeKind::Inside);
+                painter.text(
+                    r.min + vec2(10., 7.),
+                    Align2::LEFT_TOP,
+                    n,
+                    FontId::proportional(16.),
+                    colors.ink,
+                );
+            }
+            let inner = cell(rect, 5);
+            if step == 2 {
+                for n in 1..=9 {
+                    painter.rect_stroke(
+                        cell(inner, n).shrink(2.),
+                        4,
+                        (1., colors.dim),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
+            let star = cell(if step == 1 { rect } else { inner }, 2).center();
+            painter.circle_filled(star, 11., INK);
+            let gold = Color::from_rgb(255, 221, 127);
+            let vertex = |i: usize| {
+                star + Vec2::angled(
+                    -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.,
+                ) * if i.is_multiple_of(2) { 8.5 } else { 4. }
+            };
+            for i in 0..10 {
+                painter.add(egui::Shape::convex_polygon(
+                    vec![star, vertex(i), vertex(i + 1)],
+                    gold,
+                    Stroke::new(0.5_f32, gold),
+                ));
+            }
+            ui.add_space(6.);
+            if step < 2 {
+                let practice = if step == 0 { "Zoom five" } else { "Click two" };
+                ui.label(format!(
+                    "Select box {goal} or use the button below. Practice stays inside this window."
+                ));
+                let hit = response.clicked()
+                    && response
+                        .interact_pointer_pos()
+                        .is_some_and(|pos| cell(rect, goal).contains(pos));
+                ui.horizontal_wrapped(|ui| {
+                    if pill(ui, practice, true).clicked() || hit {
+                        self.tutorial = Some(step + 1);
                     }
-                }
-                let star=cell(if step==1 {rect} else {inner},2).center();
-                painter.circle_filled(star,11.,INK);
-                for i in 0..5 {
-                    let direction=Vec2::angled(-std::f32::consts::FRAC_PI_2+i as f32*std::f32::consts::TAU/5.);
-                    painter.line_segment([star,star+direction*6.],(3.5,Color::from_rgb(255,221,127)));
-                }
-                ui.add_space(6.);
-                if step<2 {
-                    let practice=if step==0 {"Zoom five"} else {"Click two"};
-                    ui.label(format!("Select box {goal} or use the button below. Practice stays inside this window."));
-                    let hit=response.clicked() && response.interact_pointer_pos().is_some_and(|pos| cell(rect,goal).contains(pos));
-                    ui.horizontal_wrapped(|ui|{
-                        if pill(ui,practice,true).clicked() || hit {self.tutorial=Some(step+1);}
-                        if pill(ui,"Back",false).clicked(){
-                            if replay && step==0 {self.finish_setup();} else {self.tutorial=step.checked_sub(1);}
+                    if pill(ui, "Back", false).clicked() {
+                        if replay && step == 0 {
+                            self.finish_setup();
+                        } else {
+                            self.tutorial = step.checked_sub(1);
                         }
-                        if pill(ui,if replay {"Done"} else if self.prefs["listen_on_start"]==false {"Skip · Open Canopy"} else {"Skip · Start listening"},false).clicked(){self.finish_setup();}
-                    });
-                }else{
-                    ui.label("Say “move two” to point without clicking. Say “hide grid” to cancel, or “show grid” to start over.");
-                    ui.horizontal_wrapped(|ui|{
-                        if pill(ui,finish,true).clicked(){self.finish_setup();}
-                        if pill(ui,"Try again",false).clicked(){self.tutorial=Some(0);}
-                        if !replay && pill(ui,"Settings",false).clicked(){self.tutorial=None;}
-                    });
-                }
-            }else{
-                ui.horizontal(|ui|{
-                    let (face,_)=ui.allocate_exact_size(Vec2::splat(60.),Sense::hover());
-                    pointer_friend(ui,face,false,false,0.,false);
-                    ui.vertical(|ui|{
-                        ui.label(RichText::new("Welcome to Canopy").size(23.).strong());
-                        ui.label(RichText::new("Your mic stays off until you finish setup.").color(colors.dim));
-                    });
+                    }
+                    if pill(
+                        ui,
+                        if replay {
+                            "Done"
+                        } else if self.prefs["listen_on_start"] == false {
+                            "Skip · Open Canopy"
+                        } else {
+                            "Skip · Start listening"
+                        },
+                        false,
+                    )
+                    .clicked()
+                    {
+                        self.finish_setup();
+                    }
                 });
-                self.preference_options(ui,true);
-                ui.add_space(6.);
-                ui.horizontal_wrapped(|ui|{
-                    if pill(ui,"Try the grid",true).clicked(){self.tutorial=Some(0);}
-                    if pill(ui,&format!("Skip tutorial · {finish}"),false).clicked(){self.finish_setup();}
+            } else {
+                ui.label("Say “move two” to point without clicking. Say “hide grid” to cancel, or “show grid” to start over.");
+                ui.horizontal_wrapped(|ui| {
+                    if pill(ui, finish, true).clicked() {
+                        self.finish_setup();
+                    }
+                    if pill(ui, "Try again", false).clicked() {
+                        self.tutorial = Some(0);
+                    }
+                    if !replay && pill(ui, "Settings", false).clicked() {
+                        self.tutorial = None;
+                    }
                 });
             }
-        });
+        } else {
+            ui.horizontal(|ui| {
+                let (face, _) = ui.allocate_exact_size(Vec2::splat(60.), Sense::hover());
+                pointer_friend(ui, face, false, false, 0., false);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Welcome to Canopy").size(23.).strong());
+                    ui.label(
+                        RichText::new("Your mic stays off until you finish setup.")
+                            .color(colors.dim),
+                    );
+                });
+            });
+            self.preference_options(ui, true);
+            ui.add_space(6.);
+            ui.horizontal_wrapped(|ui| {
+                if pill(ui, "Try the grid", true).clicked() {
+                    self.tutorial = Some(0);
+                }
+                if pill(ui, &format!("Skip tutorial · {finish}"), false).clicked() {
+                    self.finish_setup();
+                }
+            });
+        }
     }
     fn settings_ui(&mut self, ui: &mut Ui) {
         let mut change = false;
@@ -890,6 +979,7 @@ impl Desk {
         ui.add_space(12.);
         egui::ScrollArea::vertical()
             .max_height(ui.available_height() - 8.)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for (value, name) in [
@@ -1193,7 +1283,13 @@ mod tests {
     #[test]
     fn panels_fit_at_screen_edges() {
         for screen in [vec2(1280., 720.), vec2(640., 360.), vec2(360., 480.)] {
-            for page in [Page::Bubble, Page::Desk, Page::Review, Page::Settings] {
+            for page in [
+                Page::Welcome,
+                Page::Bubble,
+                Page::Desk,
+                Page::Review,
+                Page::Settings,
+            ] {
                 let size = panel_size(page, screen);
                 for anchor in [pos2(0., -45.), pos2(1896., 1024.)] {
                     let origin = panel_origin(anchor, size, screen);

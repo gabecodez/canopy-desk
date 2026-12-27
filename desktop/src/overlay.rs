@@ -376,8 +376,26 @@ mod native {
                 }
                 return Ok(());
             };
-            let Area(_, _, w, h) = wave.area;
+            let Area(left, top, w, h) = wave.area;
             let mut frame = wave.frame(wave.phase());
+            // Draw both in one window so the compositor cannot put the
+            // refracted background in front of the bouncing pointer.
+            let (x, y) = wave.bounce();
+            cursor_runs(|dx, dy, width, bright| {
+                let row = y + dy - top;
+                if !(0..h).contains(&row) {
+                    return;
+                }
+                let color = if bright {
+                    [191, 255, 200, 255]
+                } else {
+                    [16, 60, 53, 255]
+                };
+                for col in (x + dx - left).max(0)..(x + dx + width - left).min(w) {
+                    let i = ((row * w + col) * 4) as usize;
+                    frame[i..i + 4].copy_from_slice(&color);
+                }
+            });
             let mut mask = Vec::with_capacity(h as usize * 2);
             for (y, row) in frame.chunks_exact_mut(w as usize * 4).enumerate() {
                 let mut start = None;
@@ -443,7 +461,11 @@ mod native {
             {
                 self.wave(impact)?;
             }
-            if let Some((x, y)) = traveling {
+            if self.wave.is_some() {
+                if let Some((id, pix)) = self.cursor.take() {
+                    self.remove(id, pix)?;
+                }
+            } else if let Some((x, y)) = traveling {
                 if self.cursor.is_none() {
                     let (mut mask, mut light) = (vec![], vec![]);
                     cursor_runs(|x, y, w, bright| {
