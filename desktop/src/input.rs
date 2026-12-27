@@ -219,13 +219,34 @@ pub fn execute(input: &mut Enigo, step: &Value) -> Result<()> {
                 "underline" => 'u',
                 "new window" => 'n',
                 "print" => 'p',
-                "redo" => 'y',
+                "redo" if cfg!(windows) => 'y',
+                "redo" => 'z',
+                "reopen tab" => 't',
+                "downloads" => {
+                    if cfg!(target_os = "macos") {
+                        'l'
+                    } else {
+                        'j'
+                    }
+                }
+                "history" => {
+                    if cfg!(target_os = "macos") {
+                        'y'
+                    } else {
+                        'h'
+                    }
+                }
+                "zoom in" => '=',
+                "zoom out" => '-',
+                "reset zoom" => '0',
                 _ => '\0',
             };
             let (modkey, key) = match value {
+                "back" if cfg!(target_os = "macos") => (Some(modifier), Key::Unicode('[')),
+                "forward" if cfg!(target_os = "macos") => (Some(modifier), Key::Unicode(']')),
                 "back" => (Some(Key::Alt), Key::LeftArrow),
                 "forward" => (Some(Key::Alt), Key::RightArrow),
-                "next tab" => (Some(Key::Control), Key::Tab),
+                "next tab" | "previous tab" => (Some(Key::Control), Key::Tab),
                 "switch window" => (Some(Key::Alt), Key::Tab),
                 _ if shortcut != '\0' => (Some(modifier), Key::Unicode(shortcut)),
                 _ => (
@@ -249,7 +270,17 @@ pub fn execute(input: &mut Enigo, step: &Value) -> Result<()> {
             if let Some(k) = modkey {
                 input.key(k, Press)?;
             }
-            let result = input.key(key, Click);
+            let shift = matches!(value, "previous tab" | "reopen tab")
+                || (value == "redo" && !cfg!(windows))
+                || (value == "downloads" && cfg!(target_os = "macos"));
+            let result = if shift {
+                input.key(Key::Shift, Press).and_then(|_| {
+                    let result = input.key(key, Click);
+                    result.and(input.key(Key::Shift, Release))
+                })
+            } else {
+                input.key(key, Click)
+            };
             if let Some(k) = modkey {
                 input.key(k, Release)?;
             }

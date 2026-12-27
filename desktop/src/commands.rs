@@ -15,6 +15,17 @@ pub const KEYS: &[&str] = &[
     "refresh",
     "select all",
     "new tab",
+    "next tab",
+    "previous tab",
+    "reopen tab",
+    "back",
+    "forward",
+    "zoom in",
+    "zoom out",
+    "reset zoom",
+    "redo",
+    "downloads",
+    "history",
     "address bar",
     "bold",
     "italic",
@@ -60,8 +71,30 @@ fn with_value(action: &str, value: &str, max: usize) -> Option<Value> {
     Some(json!({"action":action,"value":value}))
 }
 
+pub(crate) fn new_tab(phrase: &str) -> bool {
+    matches!(
+        phrase,
+        "new tab"
+            | "new tap"
+            | "open a new tap"
+            | "open a tab"
+            | "create a new tab"
+            | "open a fresh tab"
+            | "open a new tab"
+            | "open new tab"
+            | "open another tab"
+    )
+}
+
 fn single(s: &str) -> Option<Value> {
     match s {
+        "hello canopy" | "hi canopy" | "hey canopy" | "hello" => {
+            return with_value("local", "hello", 16)
+        }
+        "thank you" | "thanks canopy" | "thank you canopy" => {
+            return with_value("local", "thanks", 16)
+        }
+        "how do i use the grid" | "grid help" => return with_value("local", "grid", 16),
         "time" | "what time is it" | "what's the time" | "tell me the time" => {
             return with_value("local", "clock", 16)
         }
@@ -74,14 +107,29 @@ fn single(s: &str) -> Option<Value> {
         _ => (),
     }
     let cmd = match s {
-        "show the grid" | "open the grid" | "bring up the grid" | "show mouse grid" => "show grid",
+        "show grade" | "show the grade" | "show grit" | "show grid please" | "bring up grid"
+        | "show the grid" | "open the grid" | "bring up the grid" | "show mouse grid" => {
+            "show grid"
+        }
         "close the grid" | "hide the grid" | "dismiss the grid" => "hide grid",
         "select everything" | "select all text" | "highlight everything" => "select all",
         "copy that" | "copy it" | "copy the selection" => "copy",
         "paste it" | "paste that" => "paste",
         "undo that" | "undo the last change" => "undo",
         "save this" | "save the document" | "save my work" => "save",
-        "open a new tab" | "open new tab" | "open another tab" => "new tab",
+        "switch to the next tab" | "go to the next tab" | "switch tabs" => "next tab",
+        "switch to the previous tab" | "go to the previous tab" | "last tab" => "previous tab",
+        "reopen the last tab" | "reopen closed tab" | "restore tab" | "undo close tab" => {
+            "reopen tab"
+        }
+        "go back" | "go back a page" => "back",
+        "go forward" | "go forward a page" => "forward",
+        "show downloads" | "open downloads" => "downloads",
+        "show history" | "show browser history" => "history",
+        "make the page bigger" => "zoom in",
+        "make the page smaller" => "zoom out",
+        "actual size" | "reset the zoom" => "reset zoom",
+        phrase if new_tab(phrase) => "new tab",
         "open a new window" | "open new window" => "new window",
         "go to the address bar" | "focus the address bar" => "address bar",
         "reload" | "reload the page" | "refresh the page" => "refresh",
@@ -246,7 +294,10 @@ pub fn route(input: &str) -> Option<Value> {
     }
     let lower = text.to_lowercase();
     let s = lower.trim_end_matches(['.', '!', '?']).trim();
-    if let Some(step) = single(s).or_else(|| search(s)) {
+    if let Some(step) = single(s)
+        .or_else(|| crate::browser::parse(s))
+        .or_else(|| search(s))
+    {
         return Some(step);
     }
     // Bounded shortcut chains. Never infer text, Enter, clicks, app launches
@@ -358,6 +409,34 @@ mod tests {
         assert!(route("ééééé").is_none());
     }
 
+    #[test]
+    fn browser_shortcuts_and_literal_text() {
+        for phrase in [
+            "open a new tab",
+            "open a new tap",
+            "next tab",
+            "previous tab",
+            "reopen closed tab",
+            "go back",
+            "go forward",
+            "zoom in",
+            "zoom out",
+            "reset zoom",
+            "show downloads",
+            "show history",
+        ] {
+            assert_eq!(route(phrase).unwrap()["action"], "key", "{phrase}");
+        }
+        assert_eq!(
+            route("New York Times dot com").unwrap()["value"],
+            "https://nytimes.com/"
+        );
+        assert_eq!(
+            route("type New York Times dot com").unwrap()["value"],
+            "New York Times dot com"
+        );
+        assert_eq!(route("show the grade").unwrap()["action"], "show grid");
+    }
     #[test]
     fn intent_boundaries() {
         assert_eq!(

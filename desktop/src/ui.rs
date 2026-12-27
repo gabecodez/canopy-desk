@@ -73,8 +73,17 @@ fn pointer_friend(
     speaking: bool,
     level: f32,
     motion: bool,
+    hint: Option<&str>,
 ) -> bool {
-    let button = ui.interact(rect, ui.id().with("listen"), Sense::click());
+    let button = ui.interact(
+        rect,
+        ui.id().with("listen"),
+        if hint.is_some() {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
     let t = ui.input(|i| i.time as f32);
     let hover = button.hovered();
     let p = ui.painter();
@@ -134,14 +143,12 @@ fn pointer_friend(
             INK,
         );
     }
-    button
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(if active {
-            "Stop"
-        } else {
-            "Listen continuously until clicked again or Esc"
-        })
-        .clicked()
+    hint.is_some_and(|text| {
+        button
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(text)
+            .clicked()
+    })
 }
 #[derive(Default)]
 pub(super) struct PanelLayout {
@@ -157,7 +164,14 @@ pub(super) struct PanelLayout {
 fn panel_size(page: Page, screen: Vec2) -> Vec2 {
     let room = (screen - vec2(16., 32.)).max(vec2(1., 1.));
     let wanted = match page {
-        Page::Welcome => vec2(454., 588.),
+        Page::Welcome => {
+            // Leave a one-point border to avoid X11 legacy fullscreen mode.
+            return if cfg!(target_os = "linux") {
+                screen - Vec2::splat(2.)
+            } else {
+                screen
+            };
+        }
         Page::Bubble => COMPACT,
         Page::Desk => vec2(428., 410.),
         Page::Settings => vec2(428., 635.),
@@ -213,12 +227,10 @@ impl Desk {
         let actual = ctx.input(|i| i.screen_rect().size());
         let scale = ctx.pixels_per_point();
         let mut size = panel_size(self.page, screen);
-        if self.tutorial.is_some() {
-            size.y = size.y.min(470.);
-        } else if self.page == Page::Review
+        if self.page == Page::Review
             && matches!(
                 self.pending,
-                Some(Approval::Direct(..) | Approval::Search(_))
+                Some(Approval::Direct(..) | Approval::Search(_) | Approval::Website(..))
             )
             && self.review.chars().count() < 75
             && size.x >= 435.
@@ -282,7 +294,11 @@ impl Desk {
                 };
                 // Apply the shape to the delivered native size. Recompute it on
                 // every resize, including changes in scale and screen bounds.
-                let radius: f32 = if self.page == Page::Bubble { 40. } else { 28. };
+                let radius: f32 = match self.page {
+                    Page::Welcome => 0.,
+                    Page::Bubble => 40.,
+                    _ => 28.,
+                };
                 let _ = overlay::clip(
                     id,
                     if self.transparent {
@@ -548,6 +564,11 @@ impl Desk {
             self.speaking,
             level,
             self.motion(),
+            Some(if active || self.pending.is_some() || self.busy {
+                "Stop"
+            } else {
+                "Start listening"
+            }),
         ) {
             if self.pending.is_some() {
                 self.stop();
@@ -574,6 +595,9 @@ impl Desk {
                     .selectable_value(&mut self.entry_mode, mode, RichText::new(label).size(14.))
                     .clicked()
                 {
+                    if self.guessing {
+                        self.end_voice();
+                    }
                     self.focus_entry = true;
                 }
             }
@@ -671,7 +695,12 @@ impl Desk {
                         .max_height(if short { 40. } else { 82. })
                         .stick_to_bottom(!self.preview.is_empty())
                         .show(ui, |ui| {
-                            ui.label(RichText::new(message).size(15.).color(colors.ink));
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(message).size(15.).color(colors.ink),
+                                )
+                                .wrap(),
+                            );
                         });
                 });
             });
@@ -707,19 +736,331 @@ impl Desk {
             }
         });
     }
-    fn preference_options(&mut self, ui: &mut Ui, setup: bool) -> bool {
+    fn option(&mut self, ui: &mut Ui, key: &str, label: &str, default: bool) -> bool {
         let colors = palette(ui.visuals().dark_mode);
-        let mut changed = false;
-        let widgets = &mut ui.visuals_mut().widgets;
-        for widget in [
-            &mut widgets.inactive,
-            &mut widgets.hovered,
-            &mut widgets.active,
-        ] {
-            widget.corner_radius = egui::CornerRadius::same(4);
-            widget.bg_stroke = Stroke::new(1_f32, colors.dim);
-            widget.fg_stroke = Stroke::new(1.6_f32, colors.ink);
+        let mut flag = self.prefs[key].as_bool().unwrap_or(default);
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::click());
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let changed = response.clicked();
+        if changed {
+            flag = !flag;
+            if self.page == Page::Settings {
+                self.stop();
+                self.notice.clear();
+            }
+            self.prefs[key] = json!(flag);
         }
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, flag, label)
+        });
+        let p = ui.painter();
+        let track = Rect::from_center_size(rect.right_center() - vec2(21., 0.), vec2(40., 22.));
+        let active = if ui.visuals().dark_mode {
+            colors.primary
+        } else {
+            Color::from_rgb(20, 112, 85)
+        };
+        p.text(
+            rect.left_center(),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(15.),
+            colors.ink,
+        );
+        p.rect_filled(track, 11, if flag { active } else { colors.dim });
+        let amount = if self.motion() {
+            ui.ctx().animate_bool_with_time(response.id, flag, 0.14)
+        } else {
+            flag as u8 as f32
+        };
+        p.circle_filled(
+            track.center() + vec2(18. * amount - 9., 0.),
+            8.,
+            if flag && ui.visuals().dark_mode {
+                INK
+            } else {
+                Color::WHITE
+            },
+        );
+        if response.has_focus() || response.hovered() {
+            p.rect_stroke(
+                track.expand(2.),
+                13,
+                (1., colors.dim),
+                egui::StrokeKind::Outside,
+            );
+        }
+        changed
+    }
+    fn welcome_ui(&mut self, ui: &mut Ui) {
+        if let Some(step) = self.tutorial {
+            self.practice_ui(ui, step);
+            return;
+        }
+        let colors = palette(ui.visuals().dark_mode);
+        let screen = ui.max_rect();
+        let size = (screen.size() - Vec2::splat(24.)).min(vec2(458., 422.));
+        let card = Rect::from_center_size(screen.center(), size);
+        ui.painter().rect_filled(card, 26, colors.panel);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(card.shrink(24.)),|ui|{
+            egui::ScrollArea::vertical().auto_shrink([false,true]).show(ui,|ui|{
+                ui.horizontal(|ui|{
+                    let (face,_)=ui.allocate_exact_size(Vec2::splat(60.),Sense::hover());
+                    pointer_friend(ui,face,false,false,0.,false,None);
+                    ui.vertical(|ui|{
+                        ui.label(RichText::new("Welcome to Canopy").size(23.).strong());
+                        ui.label(RichText::new("Voice controls for your desktop").color(colors.dim).size(15.));
+                    });
+                });
+                ui.add_space(5.);
+                self.option(ui,"dark_mode","Dark mode",false);
+                self.option(ui,"listen_on_start","Listen when Canopy opens",true);
+                self.option(ui,"read_aloud","Read replies aloud",true);
+                ui.label(RichText::new("Speech and AI run locally by default. There’s no wake word. Nearby voices can give commands and approve requests. Press Esc to stop.").size(14.).color(colors.dim));
+                ui.add_space(6.);
+                ui.separator();
+                ui.label(RichText::new("Try the grid").size(17.).strong());
+                ui.label(RichText::new("Wait for “Listening”, then speak or use the buttons. Practice won’t click anything in your apps.").size(14.).color(colors.dim));
+                ui.horizontal_wrapped(|ui|{
+                    if pill(ui,"Start voice lesson",true).clicked(){
+                        self.lesson_voice=true;self.lesson_step(0);
+                    }
+                    let finish=if self.prefs["listen_on_start"]==false {"Skip · Open Canopy"} else {"Skip · Start listening"};
+                    if pill(ui,finish,false).clicked(){self.finish_setup();}
+                });
+            });
+        });
+    }
+
+    fn practice_ui(&mut self, ui: &mut Ui, step: u8) {
+        let screen = ui.max_rect();
+        let scale = vec2(
+            screen.width() / self.screen.2 as f32,
+            screen.height() / self.screen.3 as f32,
+        );
+        let rect = |Area(x, y, w, h): Area| {
+            Rect::from_min_size(
+                screen.min + vec2(x as f32, y as f32) * scale,
+                vec2(w as f32, h as f32) * scale,
+            )
+        };
+        let p = ui.painter().clone();
+        let target = self.screen.cell(5).cell(2);
+        let star = rect(target).center();
+        let mint = Color::from_rgb(173, 249, 188);
+        let mut advance = false;
+        if let Some(grid) = self.grid {
+            let goal = if step == 1 { 5 } else { 2 };
+            let hit = rect(grid.cell(goal));
+            p.rect_filled(hit, 0, Color::from_rgba_unmultiplied(110, 245, 163, 45));
+            for n in 1..=9 {
+                let r = rect(grid.cell(n));
+                let color = if n == goal { mint } else { Color::WHITE };
+                p.rect_stroke(
+                    r,
+                    0,
+                    (if n == goal { 2. } else { 0.75 }, color),
+                    egui::StrokeKind::Inside,
+                );
+                let radius = (r.height() * 0.21).clamp(8., 15.);
+                let badge = r.min + Vec2::splat(radius + 4.);
+                p.circle(
+                    badge,
+                    radius,
+                    if n == goal { mint } else { INK },
+                    (1., color),
+                );
+                p.text(
+                    badge,
+                    Align2::CENTER_CENTER,
+                    n,
+                    FontId::proportional(radius * 1.12),
+                    if n == goal { INK } else { color },
+                );
+            }
+            if step < 3
+                && ui
+                    .interact(hit, ui.id().with(("practice", step)), Sense::click())
+                    .clicked()
+            {
+                advance = true;
+            }
+            p.circle_filled(star, 15., INK);
+            let gold = Color::from_rgb(255, 220, 125);
+            let vertex = |i: usize| {
+                star + Vec2::angled(
+                    -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.,
+                ) * if i.is_multiple_of(2) { 12. } else { 5. }
+            };
+            for i in 0..10 {
+                p.add(egui::Shape::convex_polygon(
+                    vec![star, vertex(i), vertex(i + 1)],
+                    gold,
+                    Stroke::new(0.5_f32, gold),
+                ));
+            }
+            if step == 3 {
+                p.circle_stroke(star, 22., (2.5, mint));
+            }
+        }
+        let (title, detail, command) = match step {
+            0 => (
+                "Say “show grid”",
+                "A numbered grid will appear over your screen.",
+                "Show grid",
+            ),
+            1 => (
+                "Say “zoom five”",
+                "The star is in box 5. Divide it into nine smaller boxes.",
+                "Zoom five",
+            ),
+            2 => (
+                "Say “click two”",
+                "The star is now in box 2, at the top of the smaller grid.",
+                "Click two",
+            ),
+            _ => (
+                "That’s where the click lands.",
+                "With the grid open, say “move two” to point without clicking.",
+                "Finish",
+            ),
+        };
+        let narrow = screen.width() < 525.;
+        let available = (screen.width() - if narrow { 30. } else { 118. }).min(405.);
+        let height = (if narrow { 206_f32 } else { 160. }).min(screen.height() * 0.45);
+        let bottom = (screen.height() / 3. - height - 10.).clamp(8., 52.);
+        let offset = if narrow { 0. } else { 38. };
+        let card = Rect::from_center_size(
+            pos2(
+                screen.center().x + offset,
+                screen.bottom() - height / 2. - bottom,
+            ),
+            vec2(available, height),
+        );
+        let face = if narrow {
+            pos2(card.right() - 33., card.top() - 34.)
+        } else {
+            pos2(card.left() - 56., card.center().y)
+        };
+        p.rect_filled(card, 23, Color::WHITE);
+        let tail = if narrow {
+            vec![
+                pos2(face.x - 12., card.top() + 1.),
+                pos2(face.x, card.top() - 12.),
+                pos2(face.x + 12., card.top() + 1.),
+            ]
+        } else {
+            vec![
+                pos2(card.left() + 1., face.y - 12.),
+                pos2(card.left() - 14., face.y + 5.),
+                pos2(card.left() + 1., face.y + 12.),
+            ]
+        };
+        p.add(egui::Shape::convex_polygon(
+            tail,
+            Color::WHITE,
+            Stroke::NONE,
+        ));
+        let level = self.audio.control.level.load(Relaxed) as f32 / 100.;
+        if pointer_friend(
+            ui,
+            Rect::from_center_size(face, Vec2::splat(64.)),
+            self.mic == Mic::Hearing,
+            self.speaking,
+            level,
+            self.motion(),
+            (step < 3).then_some(if self.lesson_voice {
+                "Turn off the practice mic"
+            } else {
+                "Turn on the practice mic"
+            }),
+        ) {
+            self.end_voice();
+            self.lesson_voice = !self.lesson_voice;
+            self.listen_at = later(250);
+        }
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(card.shrink2(vec2(18., 14.))),
+            |ui| {
+                *ui.visuals_mut() = egui::Visuals::light();
+                ui.visuals_mut().override_text_color = Some(INK);
+                ui.spacing_mut().item_spacing = vec2(7., 5.);
+                let colors = palette(false);
+                egui::ScrollArea::vertical()
+                    .id_salt(("lesson", step))
+                    .auto_shrink([false, true])
+                    .max_height(ui.available_height())
+                    .show(ui, |ui| {
+                        let status = if self.speaking {
+                            "Speaking"
+                        } else if step == 3 {
+                            "Mic off"
+                        } else if !self.notice.is_empty() {
+                            &self.notice
+                        } else if !self.lesson_voice {
+                            "Mic off"
+                        } else if self.mic == Mic::Hearing {
+                            if self.preview.is_empty() {
+                                "Listening"
+                            } else {
+                                &self.preview
+                            }
+                        } else {
+                            "Opening mic…"
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "Grid practice   {} / 4     ·     {}",
+                                step + 1,
+                                cut(status, 34)
+                            ))
+                            .size(13.)
+                            .color(colors.dim),
+                        );
+                        ui.label(RichText::new(title).strong().color(INK).size(21.));
+                        ui.label(RichText::new(detail).size(15.).color(colors.dim));
+                        ui.add_space(3.);
+                        ui.horizontal_wrapped(|ui| {
+                            if step < 3 {
+                                if pill(ui, command, true).clicked() {
+                                    advance = true;
+                                }
+                                if pill(ui, "Back", false).clicked() {
+                                    if step == 0 {
+                                        self.leave_lesson();
+                                    } else {
+                                        self.lesson_step(step - 1);
+                                    }
+                                }
+                                if pill(ui, "End lesson", false).clicked() {
+                                    self.leave_lesson();
+                                }
+                            } else {
+                                let finish = if self.prefs["guided_setup"] == true {
+                                    "Done"
+                                } else if self.prefs["listen_on_start"] == false {
+                                    "Open Canopy"
+                                } else {
+                                    "Start listening"
+                                };
+                                if pill(ui, finish, true).clicked() {
+                                    self.finish_setup();
+                                }
+                                if pill(ui, "Try again", false).clicked() {
+                                    self.lesson_step(0);
+                                }
+                            }
+                        });
+                    });
+            },
+        );
+        if advance {
+            self.lesson_step(step + 1);
+        }
+    }
+    fn shortcuts_ui(&mut self, ui: &mut Ui) -> bool {
+        let mut changed = false;
         ui.horizontal(|ui| {
             ui.label("Talk button");
             egui::ComboBox::from_id_salt("binding")
@@ -728,9 +1069,7 @@ impl Desk {
                 .show_ui(ui, |ui| {
                     for name in input::BUTTONS {
                         if ui.selectable_label(self.button() == *name, *name).clicked() {
-                            if !setup {
-                                self.stop();
-                            }
+                            self.stop();
                             self.prefs["talk_key"] = json!(name);
                             self.binding.lock().unwrap().0 = name.to_string();
                             changed = true;
@@ -754,219 +1093,11 @@ impl Desk {
                 changed = true;
             }
         });
-        for (key, label, default) in [
-            ("dark_mode", "Dark mode", false),
-            ("listen_on_start", "Listen when Canopy opens", true),
-            ("read_aloud", "Read replies aloud", true),
-            ("motion", "Smooth pointer and animations", true),
-            ("pointer", "Pointer commands only", false),
-            ("review_voice", "Ask before routine actions", false),
-            ("review_sensitive", "Ask before sensitive actions", true),
-        ] {
-            if setup && key == "pointer" {
-                continue;
-            }
-            let mut value = self.prefs[key].as_bool().unwrap_or(default);
-            if ui
-                .checkbox(&mut value, RichText::new(label).size(15.))
-                .changed()
-            {
-                if !setup {
-                    self.stop();
-                    self.notice.clear();
-                }
-                self.prefs[key] = json!(value);
-                changed = true;
-            }
-            if key == "listen_on_start" {
-                ui.label(RichText::new("No wake word. Nearby speech can trigger actions. Say “stop” or press Esc to stop listening.").color(colors.dim));
-            }
-            if key == "read_aloud" && setup {
-                ui.label(RichText::new("In continuous mode, say “stop talking” to silence a reply and keep listening.").color(colors.dim));
-            }
-            if key == "motion" {
-                ui.label(RichText::new("The click ripple briefly uses the pixels around the target on this device.").color(colors.dim));
-            }
-        }
-        ui.label(RichText::new("Sensitive actions include sharing your screen, sending questions to a server and letting a model click, type or press keys.").color(colors.dim));
-        if setup {
-            ui.label(
-                RichText::new(
-                    "While listening, Canopy accepts “approve” or “skip” from anyone nearby.",
-                )
-                .color(colors.dim),
-            );
-        }
         changed
-    }
-
-    fn welcome_ui(&mut self, ui: &mut Ui) {
-        let replay = self.prefs["setup_done"] == true;
-        let colors = palette(ui.visuals().dark_mode);
-        let finish = if replay {
-            "Done"
-        } else if self.prefs["listen_on_start"] == false {
-            "Open Canopy"
-        } else {
-            "Start listening"
-        };
-        egui::ScrollArea::vertical()
-            .id_salt(("setup", self.tutorial))
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                self.setup_body(ui, replay, colors, finish);
-            });
-    }
-    fn setup_body(&mut self, ui: &mut Ui, replay: bool, colors: Palette, finish: &str) {
-        ui.spacing_mut().item_spacing.y = 6.;
-        if let Some(step) = self.tutorial {
-            ui.label(
-                RichText::new("Practice with your mouse   ·   Mic off")
-                    .strong()
-                    .color(colors.dim),
-            );
-            let (title,instruction)=match step {
-                    0=>("1   Find box 5","Say “show grid” to divide your screen into nine boxes. The star is in box 5. Say “zoom five” to get closer."),
-                    1=>("2   Click inside box 5","Box 5 now has its own nine boxes. The star is in the top middle. Say “click two” to click it."),
-                    _=>("3   Where the click lands","You zoomed into box 5 and clicked the center of box 2 inside it. The star marks the click."),
-                };
-            ui.label(RichText::new(title).size(23.).strong());
-            ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), 62.),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.label(RichText::new(instruction).size(16.));
-                },
-            );
-            ui.add_space(5.);
-            let (rect, response) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 216.), Sense::click());
-            let painter = ui.painter();
-            let cell = |r: Rect, n: usize| {
-                let size = r.size() / 3.;
-                Rect::from_min_size(
-                    r.min + vec2(((n - 1) % 3) as f32 * size.x, ((n - 1) / 3) as f32 * size.y),
-                    size,
-                )
-            };
-            let goal = if step == 1 { 2 } else { 5 };
-            for n in 1..=9 {
-                let r = cell(rect, n).shrink(2.);
-                painter.rect_filled(r, 10, if n == goal { colors.mint } else { colors.foam });
-                if step == 2 && n == 5 {
-                    continue;
-                }
-                painter.text(
-                    r.min + vec2(10., 7.),
-                    Align2::LEFT_TOP,
-                    n,
-                    FontId::proportional(16.),
-                    colors.ink,
-                );
-            }
-            let inner = cell(rect, 5);
-            if step == 2 {
-                for n in 1..=9 {
-                    painter.rect_stroke(
-                        cell(inner, n).shrink(2.),
-                        4,
-                        (1., colors.dim),
-                        egui::StrokeKind::Inside,
-                    );
-                }
-            }
-            let star = cell(if step == 1 { rect } else { inner }, 2).center();
-            painter.circle_filled(star, 11., INK);
-            let gold = Color::from_rgb(255, 221, 127);
-            let vertex = |i: usize| {
-                star + Vec2::angled(
-                    -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.,
-                ) * if i.is_multiple_of(2) { 8.5 } else { 4. }
-            };
-            for i in 0..10 {
-                painter.add(egui::Shape::convex_polygon(
-                    vec![star, vertex(i), vertex(i + 1)],
-                    gold,
-                    Stroke::new(0.5_f32, gold),
-                ));
-            }
-            ui.add_space(6.);
-            if step < 2 {
-                let practice = if step == 0 { "Zoom five" } else { "Click two" };
-                ui.label(format!(
-                    "Select box {goal} or use the button below. Practice stays inside this window."
-                ));
-                let hit = response.clicked()
-                    && response
-                        .interact_pointer_pos()
-                        .is_some_and(|pos| cell(rect, goal).contains(pos));
-                ui.horizontal_wrapped(|ui| {
-                    if pill(ui, practice, true).clicked() || hit {
-                        self.tutorial = Some(step + 1);
-                    }
-                    if pill(ui, "Back", false).clicked() {
-                        if replay && step == 0 {
-                            self.finish_setup();
-                        } else {
-                            self.tutorial = step.checked_sub(1);
-                        }
-                    }
-                    if pill(
-                        ui,
-                        if replay {
-                            "Done"
-                        } else if self.prefs["listen_on_start"] == false {
-                            "Skip · Open Canopy"
-                        } else {
-                            "Skip · Start listening"
-                        },
-                        false,
-                    )
-                    .clicked()
-                    {
-                        self.finish_setup();
-                    }
-                });
-            } else {
-                ui.label("Say “move two” to point without clicking. Say “hide grid” to cancel, or “show grid” to start over.");
-                ui.horizontal_wrapped(|ui| {
-                    if pill(ui, finish, true).clicked() {
-                        self.finish_setup();
-                    }
-                    if pill(ui, "Try again", false).clicked() {
-                        self.tutorial = Some(0);
-                    }
-                    if !replay && pill(ui, "Settings", false).clicked() {
-                        self.tutorial = None;
-                    }
-                });
-            }
-        } else {
-            ui.horizontal(|ui| {
-                let (face, _) = ui.allocate_exact_size(Vec2::splat(60.), Sense::hover());
-                pointer_friend(ui, face, false, false, 0., false);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("Welcome to Canopy").size(23.).strong());
-                    ui.label(
-                        RichText::new("Your mic stays off until you finish setup.")
-                            .color(colors.dim),
-                    );
-                });
-            });
-            self.preference_options(ui, true);
-            ui.add_space(6.);
-            ui.horizontal_wrapped(|ui| {
-                if pill(ui, "Try the grid", true).clicked() {
-                    self.tutorial = Some(0);
-                }
-                if pill(ui, &format!("Skip tutorial · {finish}"), false).clicked() {
-                    self.finish_setup();
-                }
-            });
-        }
     }
     fn settings_ui(&mut self, ui: &mut Ui) {
         let mut change = false;
+        let colors = palette(ui.visuals().dark_mode);
         ui.add_space(8.);
         ui.horizontal(|ui| {
             ui.heading("Settings");
@@ -976,11 +1107,44 @@ impl Desk {
                 }
             });
         });
-        ui.add_space(12.);
-        egui::ScrollArea::vertical()
-            .max_height(ui.available_height() - 8.)
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-            .show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (i, label) in ["General", "Controls", "Models"].iter().enumerate() {
+                ui.selectable_value(&mut self.settings_tab, i, RichText::new(*label).size(14.));
+            }
+        });
+        ui.add_space(6.);
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        ui.spacing_mut().scroll.bar_width = 5.;
+        egui::ScrollArea::vertical().id_salt(("settings",self.settings_tab)).max_height(ui.available_height()-8.)
+        .show(ui,|ui|{
+            ui.set_min_width(ui.available_width());
+            if self.settings_tab==0 {
+                change|=self.option(ui,"dark_mode","Dark mode",false);
+                change|=self.option(ui,"listen_on_start","Listen when Canopy opens",true);
+                ui.label(RichText::new("Nearby speech can give commands. Say “stop” or press Esc to stop listening.").color(colors.dim));
+                change|=self.option(ui,"motion","Smooth pointer and click ripple",true);
+                ui.label(RichText::new("The ripple uses nearby screen pixels in memory.").color(colors.dim));
+                ui.separator();
+                change|=self.option(ui,"read_aloud","Read replies aloud",true);
+                change|=self.option(ui,"natural_voice","Natural voice",true);
+                ui.label(RichText::new("Both voices work offline. Say “stop talking” during continuous listening to silence a reply.").color(colors.dim));
+                ui.horizontal_wrapped(|ui|{
+                    if pill(ui,if self.speaking{"Stop preview"}else{"Preview voice"},false).clicked(){
+                        if self.speaking{self.end_voice();}else{
+                            self.end_voice();
+                            self.speaking=true;
+                            self.audio.submit(audio::Job::Say(guide::LINES[4].into(),false,self.prefs["natural_voice"]!=false));
+                        }
+                    }
+                    if pill(ui,"Practice with mic",true).clicked(){
+                        self.stop();self.page=Page::Welcome; self.lesson_voice=true;self.lesson_step(0);
+                    }
+                });
+                if !self.notice.is_empty(){ui.label(&self.notice);}
+                return;
+            }
+            if self.settings_tab==1 {
+                change|=self.shortcuts_ui(ui);
                 ui.horizontal(|ui| {
                     for (value, name) in [
                         ("hold", "Hold"),
@@ -996,23 +1160,32 @@ impl Desk {
                         }
                     }
                 });
-                change |= self.preference_options(ui, false);
-                if pill(ui, "Practice the grid", false).clicked() {
-                    self.stop();
-                    self.tutorial = Some(0);
-                    self.page = Page::Welcome;
-                }
-                ui.add_space(8.);
-                ui.label(RichText::new("Questions and vision").strong());
+                change|=self.option(ui,"pointer","Pointer commands only",false);
+                ui.separator();
+                ui.heading("Approvals");
+                change|=self.option(ui,"review_voice","Ask before routine actions",false);
+                change|=self.option(ui,"review_sensitive","Ask before sensitive actions",true);
+                ui.label(RichText::new("Sensitive actions include screen sharing, server requests and model clicks, typing or keys. Anyone nearby can say “approve” during a voice review.").color(colors.dim));
+                return;
+            }
+            change|=self.option(ui,"local_only","Local-only AI",true);
+            let local=self.prefs["local_only"]!=false;
+            if local && self.mode!=0{self.mode=0;self.custom=model::Api::default();}
+            ui.label(RichText::new("Local-only AI keeps questions and screen tasks on this device. Websites you request still open in your browser.").color(colors.dim));
+            change|=self.option(ui,"suggest","Suggest commands with local AI",true);
+            ui.label(RichText::new("With Qwen installed, unfamiliar phrases can suggest a command. You always review it first.").color(colors.dim));
+            ui.separator();
+            ui.label(RichText::new("Questions and screen tasks").strong());
                 let modes = ["On this device", "Local server", "Hosted API"];
                 let old = self.mode;
-                egui::ComboBox::from_id_salt("api")
+                if !local{egui::ComboBox::from_id_salt("api")
                     .selected_text(modes[self.mode])
                     .show_ui(ui, |ui| {
                         for (i, name) in modes.iter().enumerate() {
                             ui.selectable_value(&mut self.mode, i, *name);
                         }
                     });
+                }
                 if old != self.mode {
                     self.stop();
                     self.custom = model::Api {
@@ -1032,6 +1205,7 @@ impl Desk {
                     };
                 }
                 if self.mode == 0 {
+                    ui.label("Qwen 3 VL · on this device");
                     let title = if self.busy {
                         "Cancel"
                     } else if self.warm {
@@ -1218,6 +1392,18 @@ impl eframe::App for Desk {
             ctx.request_repaint_after(Duration::from_millis(if self.busy { 40 } else { 10 }));
             return;
         }
+        if self.page == Page::Welcome {
+            let frame = egui::Frame::new().fill(Color::from_rgba_unmultiplied(5, 24, 28, 177));
+            egui::CentralPanel::default()
+                .frame(frame)
+                .show(ctx, |ui| self.welcome_ui(ui));
+            ctx.request_repaint_after(Duration::from_millis(if self.tutorial.is_some() {
+                30
+            } else {
+                200
+            }));
+            return;
+        }
         let corner = if compact { 40 } else { 28 };
         let panel = egui::Frame::new()
             .fill(colors.panel)
@@ -1225,10 +1411,6 @@ impl eframe::App for Desk {
             .corner_radius(corner)
             .inner_margin(if compact { 7 } else { 17 });
         egui::CentralPanel::default().frame(panel).show(ctx, |ui| {
-            if self.page == Page::Welcome {
-                self.welcome_ui(ui);
-                return;
-            }
             self.header(ui, compact);
             if !compact {
                 match self.page {

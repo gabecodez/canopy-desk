@@ -1,5 +1,6 @@
 //! The audio worker owns all native resources. The UI sends only control
 //! messages and reads atomic levels. Never keep transcripts or PCM on disk.
+mod neural;
 use crate::commands;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use libloading::Library;
@@ -141,7 +142,7 @@ pub enum Job {
     Controls {
         reviewing: bool,
     },
-    Say(String, bool),
+    Say(String, bool, bool),
 }
 pub enum Event {
     Started,
@@ -185,7 +186,9 @@ impl Audio {
                                 let _ = events.send((id, Event::Started));
                             })
                             .map(Event::Control),
-                        Job::Say(text, monitor) => b.speak(&control, &text, monitor),
+                        Job::Say(text, monitor, natural) => {
+                            b.speak(&control, &text, monitor, natural)
+                        }
                     },
                 };
                 let _ = events.send((
@@ -240,7 +243,90 @@ impl Drop for Stream {
         }
     }
 }
+// Render the next phrase while the previous one plays. Keep the voice on one
+// worker so that a slow inference never delays the microphone's stop control.
+struct Speech {
+    text: String,
+    natural: bool,
+    control: Arc<Control>,
+    audio: mpsc::SyncSender<Result<(u32, Vec<i16>)>>,
+}
+
+fn speech_worker(root: PathBuf) -> Sender<Speech> {
+    let (tx, rx) = mpsc::channel::<Speech>();
+    thread::spawn(move || {
+        let mut engine = None;
+        for job in rx {
+            if job.control.stop.load(Relaxed) {
+                continue;
+            }
+            if job.natural {
+                if let Some(wave) = crate::guide::LINES
+                    .iter()
+                    .position(|line| *line == job.text)
+                    .and_then(|i| read_wave(lesson_path(i)).ok())
+                {
+                    let _ = job.audio.send(Ok(wave));
+                    continue;
+                }
+                if engine.is_none() {
+                    engine = neural::Neural::load(&root).ok();
+                }
+            }
+            for phrase in phrases(&job.text) {
+                if job.control.stop.load(Relaxed) {
+                    break;
+                }
+                let samples = engine
+                    .as_ref()
+                    .filter(|_| job.natural)
+                    .and_then(|voice| voice.say(phrase).ok())
+                    .map(Ok)
+                    .unwrap_or_else(|| synthesize(phrase));
+                if job.audio.send(samples).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    tx
+}
+
+fn phrases(mut text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    text = text.trim();
+    while !text.is_empty() {
+        let limit = text.char_indices().nth(96).map_or(text.len(), |(i, _)| i);
+        let head = &text[..limit];
+        let end = head
+            .char_indices()
+            .find(|(i, c)| c.is_whitespace() && head[..*i].ends_with(['.', '!', '?']))
+            .map(|(i, _)| i)
+            .or_else(|| {
+                (limit < text.len())
+                    .then(|| head.rfind(char::is_whitespace))
+                    .flatten()
+            })
+            .unwrap_or(limit);
+        parts.push(&text[..end]);
+        text = text[end..].trim_start();
+    }
+    parts
+}
+
+#[test]
+fn speech_chunks_respect_utf8_and_sentence_breaks() {
+    let text = format!("Hi there. Here's the time. {}", "é".repeat(110));
+    let chunks = phrases(&text);
+    assert_eq!(chunks[0], "Hi there.");
+    assert_eq!(chunks[1], "Here's the time.");
+    assert_eq!(chunks[2].chars().count(), 96);
+    assert_eq!(chunks[3].chars().count(), 14);
+}
+
 pub struct Backend {
+    renderer: Sender<Speech>,
+    neural: Option<neural::Neural>,
     model: Owned,
     vosk: Library,
     pa: Library,
@@ -280,6 +366,8 @@ impl Backend {
                 "No audio service"
             );
             Ok(Self {
+                renderer: speech_worker(root.to_owned()),
+                neural: neural::Neural::load(root).ok(),
                 model,
                 vosk,
                 pa,
@@ -410,7 +498,7 @@ impl Backend {
         let (recycle, spare) = mpsc::sync_channel::<Vec<i16>>(8);
         let mut history = (!pointer).then(Vec::new);
         let mut last_preview = String::new();
-        let limit = rate as usize * 6;
+        let limit = rate as usize * 30;
         notify(Event::Started);
         // Never wait for the decoder in the microphone thread. If the queue
         // overflows discard the incomplete command rather than guessing.
@@ -491,6 +579,49 @@ impl Backend {
             }
         }
         let text = parts.join(" ");
+        // Preserve the fast path for clear shortcuts and all stop/approval
+        // controls. Whisper can recover a missed phrase or restore dictation.
+        if !text.is_empty() {
+            if let (Some(samples), Some(neural)) = (&history, &self.neural) {
+                let first = commands::route(&text);
+                let action = first.as_ref().and_then(|step| step["action"].as_str());
+                // "Open a new tab in Firefox" can sound like an app name.
+                // Retry only a matching named browser, always as a suggestion.
+                if action == Some("launch") || action.is_none() {
+                    if let Some(browser) = tab_hint(&text) {
+                        let grammar = [
+                            "open a new tab in firefox",
+                            "open a new tab in chrome",
+                            "open a new tab in google chrome",
+                            "[unk]",
+                        ]
+                        .map(String::from);
+                        let rec = self.recognizer(rate, Some(&grammar))?;
+                        if unsafe { accept(rec.0, samples.as_ptr(), samples.len() as i32) } >= 0 {
+                            let (candidate, _) = transcript(finish, &rec)?;
+                            if confirms_browser(&candidate, browser) {
+                                return Ok(Event::Heard(candidate, true));
+                            }
+                        }
+                    }
+                }
+                if !matches!(action, Some("stop" | "cancel" | "stop talking"))
+                    && (uncertain
+                        || matches!(
+                            action,
+                            None | Some(
+                                "type" | "ask" | "assist" | "launch" | "website" | "search"
+                            )
+                        ))
+                {
+                    if let Ok(second) = neural.transcribe(rate, samples) {
+                        if let Some((text, low)) = reconcile(&text, uncertain, &second) {
+                            return Ok(Event::Heard(text, low));
+                        }
+                    }
+                }
+            }
+        }
         if let Some(history) =
             history.filter(|_| !text.is_empty() && commands::route(&text).is_none())
         {
@@ -516,7 +647,19 @@ impl Backend {
                     "press enter",
                     "tab",
                     "escape",
-                    "backspace",
+                    "previous tab",
+                    "next tab",
+                    "reopen closed tab",
+                    "go back",
+                    "go forward",
+                    "new york times dot com",
+                    "open a new tab in firefox",
+                    "open a new tab in chrome",
+                    "firefox",
+                    "chrome",
+                    "show the grid",
+                    "zoom five",
+                    "click two",
                     "what time is it",
                     "what can you do",
                     "what day is it",
@@ -642,53 +785,76 @@ impl Backend {
         Ok(None)
     }
 
-    fn speak(&self, control: &Control, text: &str, monitor: bool) -> Result<Event> {
-        let (source, samples) = synthesize(text)?;
-        if control.stop.load(Relaxed) {
-            return Ok(Event::Spoke);
-        }
+    fn speak(
+        &self,
+        control: &Arc<Control>,
+        text: &str,
+        monitor: bool,
+        natural: bool,
+    ) -> Result<Event> {
+        let (audio, chunks) = mpsc::sync_channel(1);
+        self.renderer
+            .send(Speech {
+                text: text.chars().take(700).collect(),
+                natural,
+                control: control.clone(),
+                audio,
+            })
+            .map_err(|_| anyhow!("Voice worker stopped"))?;
         let stream = self.stream(false)?;
         let write: Write = unsafe { *self.pa.get(b"Pa_WriteStream")? };
         let handle = stream.handle as usize;
         let rate = stream.rate;
-        let play = || -> Result<()> {
-            let ratio = source as f64 / rate as f64;
-            let count = (samples.len() as f64 / ratio) as usize;
-            let mut block = vec![0i16; (rate / 50) as usize];
-            for start in (0..count).step_by(block.len()) {
+        let play = move || -> Result<()> {
+            loop {
                 if control.stop.load(Relaxed) {
                     return Ok(());
                 }
-                let size = block.len().min(count - start);
-                for (i, value) in block[..size].iter_mut().enumerate() {
-                    let p = (start + i) as f64 * ratio;
-                    let j = p as usize;
-                    let a = samples[j] as f64;
-                    let b = samples[(j + 1).min(samples.len() - 1)] as f64;
-                    *value = (a + (b - a) * p.fract()) as i16;
+                let (source, samples) =
+                    match chunks.recv_timeout(std::time::Duration::from_millis(40)) {
+                        Ok(result) => result?,
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                    };
+                let ratio = source as f64 / rate as f64;
+                let count = (samples.len() as f64 / ratio) as usize;
+                let mut block = vec![0i16; (rate / 50) as usize];
+                for start in (0..count).step_by(block.len()) {
+                    if control.stop.load(Relaxed) {
+                        return Ok(());
+                    }
+                    let size = block.len().min(count - start);
+                    for (i, value) in block[..size].iter_mut().enumerate() {
+                        let p = (start + i) as f64 * ratio;
+                        let j = p as usize;
+                        let a = samples[j] as f64;
+                        let b = samples[(j + 1).min(samples.len() - 1)] as f64;
+                        *value = (a + (b - a) * p.fract()) as i16;
+                    }
+                    control.level.store(level(&block[..size]), Relaxed);
+                    ensure!(
+                        matches!(
+                            unsafe { write(handle as Handle, block.as_ptr(), size as _) },
+                            0 | -9980
+                        ),
+                        "Speaker playback failed"
+                    );
                 }
-                control.level.store(level(&block[..size]), Relaxed);
-                ensure!(
-                    matches!(
-                        unsafe { write(handle as Handle, block.as_ptr(), size as _) },
-                        0 | -9980
-                    ),
-                    "Speaker playback failed"
-                );
+                control.level.store(0, Relaxed);
             }
-            Ok(())
         };
         if monitor {
             let done = AtomicBool::new(false);
             let interrupt = thread::scope(|scope| -> Result<_> {
-                let player = scope.spawn(|| {
+                let done = &done;
+                let player = scope.spawn(move || {
                     let result = play();
                     done.store(true, Relaxed);
                     result
                 });
                 // Output-only devices can still play and be stopped with Esc.
                 let heard = self
-                    .controls(control, false, Some(&done), || {})
+                    .controls(control, false, Some(done), || {})
                     .unwrap_or(None);
                 if heard.is_some() {
                     control.cancel();
@@ -751,6 +917,104 @@ fn transcript(get: ResultFn, r: &Owned) -> Result<(String, bool)> {
     ))
 }
 
+fn tab_hint(text: &str) -> Option<&'static str> {
+    if !["open a new ", "open new ", "open the new ", "new "]
+        .iter()
+        .any(|p| text.starts_with(p))
+    {
+        return None;
+    }
+    match text.split_whitespace().next_back()? {
+        "firefox" => Some("Firefox"),
+        "chrome" => Some("Chrome"),
+        _ => None,
+    }
+}
+
+fn confirms_browser(candidate: &str, browser: &str) -> bool {
+    crate::browser::parse(candidate)
+        .is_some_and(|step| step["value"] == "about:blank" && step["browser"] == browser)
+}
+
+#[test]
+fn named_tab_retry_keeps_the_browser() {
+    assert_eq!(tab_hint("open a new have in firefox"), Some("Firefox"));
+    assert_eq!(tab_hint("type new tab in chrome"), None);
+    assert!(confirms_browser("open a new tab in firefox", "Firefox"));
+    for wrong in [
+        "open a new tab in chrome",
+        "example.com in firefox",
+        "open firefox",
+        "new tab",
+    ] {
+        assert!(!confirms_browser(wrong, "Firefox"));
+    }
+}
+
+// Only allow a second decoder to restore wording inside the original
+// request, or corroborate the same action. A guess never authorizes input.
+fn reconcile(first: &str, low: bool, second: &str) -> Option<(String, bool)> {
+    let second = second.trim();
+    let b = commands::route(second)?;
+    let a = commands::route(first);
+    let safe_grid = matches!(
+        b["action"].as_str(),
+        Some("show grid" | "hide grid" | "zoom")
+    );
+    if let Some(a) = a {
+        if a == b {
+            return Some((first.into(), false));
+        }
+        if a["action"] == b["action"]
+            && matches!(
+                a["action"].as_str(),
+                Some("type" | "ask" | "assist" | "search")
+            )
+            && a["site"] == b["site"]
+        {
+            // Only restore capitalization and spacing automatically. A second
+            // decoder must never silently change dictated words or the task.
+            let clean = second.trim_end_matches(['.', '!']);
+            let equivalent = |s: &str| {
+                s.split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .to_lowercase()
+            };
+            if equivalent(first) == equivalent(clean) {
+                return Some((clean.into(), low));
+            }
+            return None;
+        }
+        // Never replace a plausible app name with a different app name.
+        if !low || (a["action"] == "launch" && b["action"] == "launch") {
+            return None;
+        }
+    }
+    if matches!(
+        b["action"].as_str(),
+        Some("stop" | "stop talking" | "cancel")
+    ) {
+        return None;
+    }
+    Some((second.into(), !safe_grid))
+}
+
+pub fn verify_voice() -> Result<()> {
+    let now = std::time::Instant::now();
+    let voice = neural::Neural::load(&resources())?;
+    let (rate, samples) =
+        voice.say("Let's try the grid together. Say show grid when you're ready.")?;
+    ensure!(samples.len() > rate as usize / 2, "Voice sample too short");
+    println!("Synthesis in {:?}", now.elapsed());
+    let next = std::time::Instant::now();
+    let transcript = voice.transcribe(rate, &samples)?;
+    println!("Transcription in {:?}", next.elapsed());
+    println!("Local speech check: {transcript}");
+    ensure!(!transcript.is_empty(), "No speech recognized");
+    Ok(())
+}
+
 pub fn synthesize(text: &str) -> Result<(u32, Vec<i16>)> {
     let text: String = text
         .replace("[[", "")
@@ -758,6 +1022,14 @@ pub fn synthesize(text: &str) -> Result<(u32, Vec<i16>)> {
         .chars()
         .take(700)
         .collect();
+    #[cfg(unix)]
+    let temp = {
+        use std::os::unix::fs::PermissionsExt;
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()?
+    };
+    #[cfg(not(unix))]
     let temp = tempfile::tempdir()?;
     let file = temp.path().join("reply.wav");
     #[cfg(target_os = "linux")]
@@ -852,6 +1124,32 @@ pub fn synthesize(text: &str) -> Result<(u32, Vec<i16>)> {
         .join()
         .map_err(|_| anyhow!("Speech worker stopped"))??;
     }
+    read_wave(file)
+}
+fn lesson_path(i: usize) -> PathBuf {
+    resources().join("voice").join(format!("guide-{i}.wav"))
+}
+pub fn prepare_lesson() -> Result<()> {
+    let engine = neural::Neural::load(&resources())?;
+    for (i, line) in crate::guide::LINES.iter().enumerate() {
+        let (rate, samples) = engine.say(line)?;
+        let mut wav = hound::WavWriter::create(
+            lesson_path(i),
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: rate,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )?;
+        for sample in samples {
+            wav.write_sample(sample)?;
+        }
+        wav.finalize()?;
+    }
+    Ok(())
+}
+fn read_wave(file: PathBuf) -> Result<(u32, Vec<i16>)> {
     let mut wav = hound::WavReader::open(file)?;
     ensure!(
         wav.spec().channels == 1 && wav.spec().bits_per_sample == 16,
@@ -943,6 +1241,23 @@ mod tests {
         assert_eq!(preview_text(b"bad", &[]), None);
     }
 
+    #[test]
+    fn second_pass_does_not_enable_unconfirmed_input() {
+        assert_eq!(
+            super::reconcile("show great", true, "Show grid."),
+            Some(("Show grid.".into(), false))
+        );
+        assert!(super::reconcile("unclear", true, "Click two.").unwrap().1);
+        assert!(super::reconcile("stop", false, "Click two.").is_none());
+        assert!(super::reconcile("type hello", false, "Click two.").is_none());
+        for (a, b) in [
+            ("type hello", "Type goodbye."),
+            ("assist open notes", "Assist delete notes."),
+            ("ask how", "Ask who."),
+        ] {
+            assert!(super::reconcile(a, false, b).is_none());
+        }
+    }
     #[test]
     fn metering() {
         assert_eq!(super::level(&[i16::MIN]), 100);

@@ -7,3 +7,15 @@ https://alphacephei.com/vosk/models
 PortAudio provides local microphone input and audio output.
 Linux builds use Carnegie Mellon Flite with the CMU US SLT voice.
 See the licenses folder for these components.
+
+Natural speech and second-pass recognition run on the device through
+sherpa-onnx 1.12.23 (Apache-2.0) and ONNX Runtime (MIT).
+https://github.com/k2-fsa/sherpa-onnx/tree/v1.12.23
+https://github.com/microsoft/onnxruntime
+The bundled Whisper tiny.en model is from OpenAI (MIT).
+https://github.com/openai/whisper
+The Piper voice uses the public-domain LJ Speech dataset. See voice/MODEL_CARD.
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models
+The bundled eSpeak NG phoneme data is covered by GPLv3 or later.
+https://github.com/espeak-ng/espeak-ng
+See licenses/Whisper.txt, ORT.txt, Apache-2.0.txt and eSpeak.txt.

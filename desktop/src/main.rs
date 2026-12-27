@@ -1,7 +1,9 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod apps;
 mod audio;
+mod browser;
 mod commands;
+mod guide;
 mod input;
 mod model;
 mod overlay;
@@ -65,6 +67,7 @@ enum Page {
 enum Approval {
     Launch(Vec<apps::App>),
     Search(String),
+    Website(String, String),
     Direct(Value, Option<(i32, i32)>),
     Model {
         visual: bool,
@@ -81,6 +84,7 @@ enum Update {
     Installed,
     Warmed,
     Reply(Value),
+    Suggested(String, Option<String>, bool),
     Error(String),
 }
 struct JobResult(u64, Update);
@@ -96,6 +100,8 @@ struct Desk {
     mic: Mic,
     controls: bool,
     tutorial: Option<u8>,
+    lesson_voice: bool,
+    settings_tab: usize,
     continuous: bool,
     hold: bool,
     speaking: bool,
@@ -138,6 +144,7 @@ struct Desk {
     serial: u64,
     stop: Arc<AtomicBool>,
     busy: bool,
+    guessing: bool,
     queue: std::collections::VecDeque<Value>,
     next: Instant,
     after_visual: bool,
@@ -176,11 +183,11 @@ fn describe_step(step: &Value, screen: Area) -> String {
 }
 
 fn listen_at_launch(prefs: &Value, smoke: bool) -> bool {
-    !smoke && prefs["setup_done"] == true && prefs["listen_on_start"] != false
+    !smoke && prefs["guided_setup"] == true && prefs["listen_on_start"] != false
 }
 
 fn initial_page(prefs: &Value, smoke: bool) -> Page {
-    if !smoke && prefs["setup_done"] != true {
+    if !smoke && prefs["guided_setup"] != true {
         Page::Welcome
     } else if prefs["floating"] == false {
         Page::Desk
@@ -256,6 +263,8 @@ impl Desk {
             mic: Mic::Off,
             controls: false,
             tutorial: None,
+            lesson_voice: false,
+            settings_tab: 0,
             continuous: listen_at_launch(&prefs, smoke),
             hold: false,
             speaking: false,
@@ -298,6 +307,7 @@ impl Desk {
             serial: 1,
             stop: Arc::default(),
             busy: false,
+            guessing: false,
             queue: Default::default(),
             next: Instant::now(),
             after_visual: false,
@@ -328,11 +338,13 @@ impl Desk {
         }
     }
     fn finish_setup(&mut self) {
-        if self.prefs["setup_done"] == true {
+        self.leave_lesson();
+        if self.prefs["guided_setup"] == true {
             self.tutorial = None;
             self.page = Page::Settings;
             return;
         }
+        self.prefs["guided_setup"] = json!(true);
         self.prefs["setup_done"] = json!(true);
         self.persist();
         self.page = initial_page(&self.prefs, self.smoke);
@@ -359,6 +371,14 @@ impl Desk {
     }
 
     fn end_voice(&mut self) {
+        if std::mem::take(&mut self.guessing) {
+            self.stop.store(true, Relaxed);
+            self.stop = Arc::default();
+            self.serial += 1;
+            self.busy = false;
+            self.notice.clear();
+            self.correction = None;
+        }
         self.controls = false;
         self.audio.cancel();
         self.preview.clear();
@@ -433,6 +453,9 @@ impl Desk {
         let old = self.keys;
         self.keys = now;
         if self.page == Page::Welcome {
+            if now.stop && !old.stop && self.tutorial.is_some() {
+                self.leave_lesson();
+            }
             return Ok(());
         }
         if now.stop {
@@ -531,6 +554,15 @@ impl Desk {
                 app.launch()?;
                 self.notice = format!("Opened {}", app.name);
             }
+            Approval::Website(url, browser) => {
+                self.grid = None;
+                browser::open(&url, &browser)?;
+                self.notice = if url == "about:blank" {
+                    format!("New tab in {browser}")
+                } else {
+                    format!("Opened {url}")
+                };
+            }
             Approval::Search(url) => {
                 open::that_detached(url)?;
                 self.notice = "Search opened".into();
@@ -556,6 +588,10 @@ impl Desk {
         Ok(())
     }
     fn hear(&mut self, event: audio::Event) -> Result<()> {
+        if self.page == Page::Welcome {
+            self.lesson_event(event);
+            return Ok(());
+        }
         match event {
             audio::Event::Control(word) => {
                 use audio::VoiceControl::*;
@@ -625,6 +661,9 @@ impl Desk {
         self.end_voice();
         self.response.clear();
         let Some(step) = self.entry_mode.parse(&self.entry) else {
+            if self.entry_mode == EntryMode::Command && self.try_guess(self.entry.clone(), false) {
+                return;
+            }
             self.notice = match self.entry_mode {
                 EntryMode::Command => {
                     "Try “open Notes” or “show grid”. For other directions, choose Screen task."
@@ -643,11 +682,40 @@ impl Desk {
             self.entry = text;
         }
     }
+    fn try_guess(&mut self, text: String, spoken: bool) -> bool {
+        if self.smoke
+            || self.busy
+            || !self.ready
+            || self.prefs["suggest"] == false
+            || (spoken && self.prefs["pointer"] == true)
+            || text.len() > 256
+            || text.split_whitespace().count() < 2
+            || text.chars().any(char::is_control)
+        {
+            return false;
+        }
+        let engine = self.engine.clone();
+        let stop = self.stop.clone();
+        self.guessing = true;
+        self.notice = "Checking for a matching command on this device…".into();
+        if self.continuous {
+            self.listen_for_controls(false);
+        }
+        self.job(move || {
+            let api = engine.lock().unwrap().start(&stop)?;
+            ensure!(!stop.load(Relaxed), "Stopped");
+            let guess = model::suggest(&api, &text)?;
+            Ok(Update::Suggested(text, guess, spoken))
+        });
+        true
+    }
     fn submit(&mut self, text: &str, uncertain: bool, spoken: bool) -> Result<()> {
         let Some(step) = commands::route(text) else {
             self.correction = (!text.is_empty() && self.prefs["pointer"] != true)
                 .then(|| (EntryMode::Command, text.into()));
-            self.notice = format!("Unrecognized · {text}");
+            if !self.try_guess(text.into(), spoken) {
+                self.notice = format!("Unrecognized · {text}");
+            }
             return Ok(());
         };
         self.dispatch(text, step, uncertain, spoken)
@@ -692,10 +760,13 @@ impl Desk {
             self.notice = "Pointer focus is on".into();
             return Ok(());
         }
-        let review = approvals(
-            &self.prefs,
-            action == "assist" || (action == "ask" && self.mode != 0),
-        );
+        let browser_guess =
+            uncertain && (action == "website" || (action == "key" && step["value"] == "new tab"));
+        let review = browser_guess
+            || approvals(
+                &self.prefs,
+                action == "assist" || (action == "ask" && self.mode != 0),
+            );
         if uncertain && !review && !matches!(action, "show grid" | "hide grid" | "zoom") {
             self.notice = "Please say that again".into();
             if self.prefs["pointer"] != true {
@@ -717,11 +788,34 @@ impl Desk {
             }
             "local" => {
                 let now = chrono::Local::now();
-                self.reply(match value{
-                    "clock"=>now.format("It’s %I:%M %p").to_string(),
-                    "date"=>now.format("%A, %B %d, %Y").to_string(),
-                    _=>"Try “show grid”, “open” followed by an app name, or “select all then copy”. Click the pointer button to keep listening. Click again to stop.".into()
+                self.reply(match value {
+                    "hello" => guide::LINES[4].into(),
+                    "thanks" => guide::LINES[5].into(),
+                    "grid" => guide::LINES[6].into(),
+                    "clock" => now.format("It’s %I:%M %p").to_string(),
+                    "date" => now.format("%A, %B %d, %Y").to_string(),
+                    _ => guide::LINES[7].into(),
                 });
+            }
+            "website" => {
+                let browser = step["browser"].as_str().unwrap_or_default();
+                let request = Approval::Website(value.into(), browser.into());
+                if review {
+                    let destination = if browser.is_empty() {
+                        "your browser"
+                    } else {
+                        browser
+                    };
+                    self.correction = Some((EntryMode::Command, text.into()));
+                    let prompt = if value == "about:blank" {
+                        format!("Open a new tab in {destination}?")
+                    } else {
+                        format!("Open {value} in {destination}?")
+                    };
+                    self.ask(request, prompt);
+                } else {
+                    self.perform(request)?;
+                }
             }
             "search" => {
                 self.correction = Some((EntryMode::Command, text.into()));
@@ -756,11 +850,16 @@ impl Desk {
                 }
             }
             "ask" | "assist" => {
+                ensure!(
+                    self.mode == 0 || self.prefs["local_only"] == false,
+                    "Local-only AI is enabled"
+                );
                 self.grid = None;
                 self.impact = None;
                 let visual = action == "assist";
                 if self.mode == 0 && !self.ready {
                     if !self.continuous {
+                        self.settings_tab = 2;
                         self.page = Page::Settings;
                     }
                     self.notice = "Questions need Qwen. Download it in Settings.".into();
@@ -1020,6 +1119,11 @@ impl Desk {
         {
             self.approve()?;
         }
+        if self.page == Page::Welcome {
+            self.lesson_tick();
+            self.overlay.show(ctx, None, None, None, None)?;
+            return Ok(());
+        }
         let mut traveling = None;
         if let Some(glide) = &mut self.glide {
             // The previous frame removed the grid. Sample before drawing
@@ -1118,6 +1222,10 @@ impl Desk {
         let engine = self.engine.clone();
         let approved = self.approved_api.clone();
         let on_device = approved.is_none();
+        ensure!(
+            on_device || self.prefs["local_only"] == false,
+            "Local-only AI is enabled"
+        );
         let stop = self.stop.clone();
         let goal = self.goal.clone();
         let history = self.history.clone();
@@ -1151,7 +1259,7 @@ impl Desk {
             };
             ensure!(!stop.load(Relaxed), "Stopped");
             Ok(Update::Reply(model::request(
-                &api, &goal, screen, &history,
+                &api, &goal, screen, &history, &stop,
             )?))
         });
         Ok(())
@@ -1182,9 +1290,29 @@ impl Desk {
                 return Ok(());
             }
             Update::Error(e) => {
+                self.guessing = false;
+                self.cancel_controls();
                 self.busy = false;
                 self.visual = false;
                 bail!("{e}");
+            }
+            Update::Suggested(text, guess, spoken) => {
+                self.guessing = false;
+                self.cancel_controls();
+                self.warm = true;
+                if spoken || (self.entry_mode == EntryMode::Command && self.entry == text) {
+                    if let Some((name, step)) =
+                        guess.and_then(|name| commands::route(&name).map(|step| (name, step)))
+                    {
+                        self.correction = Some((EntryMode::Command, text.clone()));
+                        self.ask(Approval::Direct(step,None),format!("Did you mean “{name}”?\n\nYour request · {text}\nThis will run in the focused app."));
+                    } else {
+                        self.notice =
+                            format!("No matching command for “{text}”. Try Ask for questions.");
+                    }
+                } else {
+                    self.notice.clear();
+                }
             }
             Update::Warmed => {
                 self.warm = true;
@@ -1228,10 +1356,13 @@ impl Desk {
         self.cancel_controls();
         if self.prefs["read_aloud"] != false && !self.smoke {
             self.speaking = true;
-            self.audio
-                .submit(audio::Job::Say(text.clone(), self.continuous));
+            self.audio.submit(audio::Job::Say(
+                text.clone(),
+                self.continuous,
+                self.prefs["natural_voice"] != false,
+            ));
         }
-        if text.chars().count() > 23 {
+        if text.chars().count() > 23 && text != guide::LINES[4] {
             self.page = Page::Desk;
         }
         self.notice = text.clone();
@@ -1252,7 +1383,7 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     if let Err(ref error) = result {
         // The Windows GUI subsystem has no console for build diagnostics.
-        if std::env::args().skip(1).eq(["--verify", "--ci"]) {
+        if std::env::args().any(|s| s == "--ci") {
             let _ = std::fs::write("verification-error.txt", format!("{error:#}"));
         }
     }
@@ -1261,6 +1392,12 @@ fn main() -> Result<()> {
 
 fn run() -> Result<()> {
     let arg = std::env::args().nth(1).unwrap_or_default();
+    if arg == "--prepare-lesson" {
+        return audio::prepare_lesson();
+    }
+    if arg == "--verify-voice" {
+        return audio::verify_voice();
+    }
     if arg == "--verify" {
         let _backend = audio::Backend::load(&audio::resources())?;
         #[cfg(any(windows, target_os = "linux"))]
@@ -1279,12 +1416,27 @@ fn run() -> Result<()> {
         }
         return Ok(());
     }
-    if arg == "--test-model" {
+    if matches!(arg.as_str(), "--test-model" | "--test-suggestion") {
         let mut engine = model::Engine::default();
         let api = engine.start(&AtomicBool::new(false))?;
+        if arg == "--test-suggestion" {
+            let result = model::suggest(&api, "bring back the browser tab I just closed")?;
+            println!("Local suggestion: {result:?}");
+            ensure!(
+                result.as_deref() == Some("reopen tab"),
+                "Unexpected suggestion"
+            );
+            return Ok(());
+        }
         println!(
             "{}",
-            model::request(&api, "What is the capital of France? One word.", None, &[])?
+            model::request(
+                &api,
+                "What is the capital of France? One word.",
+                None,
+                &[],
+                &AtomicBool::new(false)
+            )?
         );
         return Ok(());
     }
@@ -1441,11 +1593,11 @@ mod tests {
     fn startup_and_routine_actions() {
         assert_eq!(initial_page(&json!({}), false), Page::Welcome);
         assert!(!listen_at_launch(&json!({}), false));
-        let prefs = json!({"setup_done":true});
+        let prefs = json!({"guided_setup":true});
         assert_eq!(initial_page(&prefs, false), Page::Bubble);
         assert!(listen_at_launch(&prefs, false));
         assert!(!listen_at_launch(
-            &json!({"setup_done":true,"listen_on_start":false}),
+            &json!({"guided_setup":true,"listen_on_start":false}),
             false
         ));
         assert!(!listen_at_launch(&prefs, true));

@@ -34,6 +34,55 @@ fi
 mv "$stage/$model" "$out/speech"
 test -s "$out/speech/am/final.mdl"
 
+# Keep speech recognition and synthesis offline, including on a fresh setup.
+voice="$out/voice"
+sherpa=https://github.com/k2-fsa/sherpa-onnx/releases/download
+tts=vits-piper-en_US-ljspeech-medium-int8
+asr=sherpa-onnx-whisper-tiny.en
+case "$RUNNER_OS" in
+    Linux)
+        platform=linux-x64-shared
+        checksum=db01ace06659c1adb6706c8bf26d2e51d2af20b87a560d1368458bfdbe3989a9 ;;
+    Windows)
+        platform=win-x64-shared-MD-Release
+        checksum=caefc298f42fc2c5c3ff4e41082ca18dcd10ed06a758ddf53bfa3253aebcd461 ;;
+    macOS)
+        platform=osx-universal2-shared
+        checksum=396be5ea5bfd22c37f939f94bf3dbfcb5a953aa1cd13b4453c4f799eb128578d ;;
+    *) exit 1 ;;
+esac
+runtime=sherpa-onnx-v1.12.23-$platform
+fetch "$sherpa/v1.12.23/$runtime.tar.bz2" "$checksum" runtime.tar.bz2
+fetch "$sherpa/tts-models/$tts.tar.bz2" 24dc3bd77dd48c291e52c297878d3437c9492f245d823d7f6a06c4bbb67f4b6b tts.tar.bz2
+fetch "$sherpa/asr-models/$asr.tar.bz2" 2bd6cf965c8bb3e068ef9fa2191387ee63a9dfa2a4e37582a8109641c20005dd asr.tar.bz2
+for part in runtime tts asr; do
+    if [[ "$RUNNER_OS" == Windows ]]; then
+        7z x -so "$stage/$part.tar.bz2" | 7z x -si -ttar -y "-o$stage"
+    else
+        tar -xjf "$stage/$part.tar.bz2" -C "$stage"
+    fi
+done
+mv "$stage/$tts" "$voice"
+cp "$stage/$asr/"{tiny.en-encoder.int8.onnx,tiny.en-decoder.int8.onnx,tiny.en-tokens.txt} "$voice/"
+lib="$stage/$runtime/lib"
+case "$RUNNER_OS" in
+    Linux) cp -L "$lib/"{libonnxruntime.so,libsherpa-onnx-c-api.so} "$voice/" ;;
+    Windows) cp "$lib/"{onnxruntime.dll,onnxruntime_providers_shared.dll,sherpa-onnx-c-api.dll} "$voice/" ;;
+    macOS)
+        cp "$lib/"{libonnxruntime.1.23.2.dylib,libsherpa-onnx-c-api.dylib} "$voice/"
+        for library in "$voice/"*.dylib; do codesign --force --sign - "$library"; done
+        ln -s libonnxruntime.1.23.2.dylib "$voice/libonnxruntime.dylib" ;;
+esac
+prepare_voice() {
+    if [[ "$RUNNER_OS" == Windows ]]; then
+        (cd "$out" && powershell.exe -NoProfile -Command 'foreach ($mode in "--verify-voice","--prepare-lesson") { $p = Start-Process -FilePath .\Canopy.exe -ArgumentList $mode,"--ci" -Wait -PassThru; if ($p.ExitCode) { if (Test-Path verification-error.txt) { Get-Content verification-error.txt }; exit $p.ExitCode } }')
+    else
+        "$1" --verify-voice
+        "$1" --prepare-lesson
+    fi
+    for i in {0..7}; do test -s "$voice/guide-$i.wav"; done
+}
+
 # Use only the native shared libraries from upstream binary distributions.
 case "$RUNNER_OS" in
     Linux)
@@ -43,6 +92,7 @@ case "$RUNNER_OS" in
         cp /usr/share/doc/libflite1/copyright "$out/licenses/Flite.txt"
         cp assets/canopy.png add-to-menu.sh "$out/"
         cp target/release/canopy-desk "$out/Canopy"
+        prepare_voice "$out/Canopy"
         "$out/Canopy" --verify
         xvfb-run -a "$out/Canopy" --smoke
         tar -C "$stage" -czf dist/Canopy-Linux-x64.tar.gz Canopy
@@ -56,6 +106,7 @@ case "$RUNNER_OS" in
         test -s "$out/libportaudio64bit.dll"
         cp target/release/canopy-desk.exe "$out/Canopy.exe"
         (cd "$out" && powershell.exe -NoProfile -Command '$p = Start-Process -FilePath .\Canopy.exe -ArgumentList "--verify","--ci" -Wait -PassThru; if (Test-Path verification-error.txt) { Get-Content verification-error.txt }; exit $p.ExitCode')
+        prepare_voice "$out/Canopy.exe"
         (cd "$stage" && 7z a -tzip ../Canopy-Windows-x64.zip Canopy)
         ;;
     macOS)
@@ -67,6 +118,7 @@ case "$RUNNER_OS" in
         cp assets/canopy.icns "$out/"
         codesign --force --sign - "$out/libvosk.dyld"
         codesign --force --sign - "$out/libportaudio.dylib"
+        prepare_voice "$app/Contents/MacOS/Canopy"
         codesign --force --deep --sign - "$app"
         codesign --verify --deep "$app"
         "$app/Contents/MacOS/Canopy" --verify
