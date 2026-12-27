@@ -120,6 +120,7 @@ struct Desk {
     marks: [Option<(i32, i32)>; 9],
     glide: Option<Glide>,
     impact: Option<ripple::Ripple>,
+    wave: Option<ripple::Wave>,
     pending: Option<Approval>,
     review: String,
     selected: usize,
@@ -288,6 +289,7 @@ impl Desk {
             marks: [None; 9],
             glide: None,
             impact: None,
+            wave: None,
             pending: None,
             review: String::new(),
             selected: 0,
@@ -420,6 +422,7 @@ impl Desk {
         self.approved_api = None;
         self.glide = None;
         self.impact = None;
+        self.wave = None;
         self.grid = None;
         self.busy = false;
         self.after_visual = false;
@@ -1204,6 +1207,7 @@ impl Desk {
         );
         self.grid = None;
         self.impact = None;
+        self.wave = None;
         let home = match self.mascot_tip.filter(|&p| self.screen.contains(p)) {
             Some(tip) => tip,
             None => self.input.location()?,
@@ -1303,22 +1307,26 @@ impl Desk {
         }
         if self.page == Page::Welcome {
             self.lesson_tick();
-            self.overlay.show(ctx, None, None, None, None)?;
+            self.wave = None;
+            self.overlay.show(ctx, None, None, None, None, None)?;
             return Ok(());
         }
         if self.impact.as_ref().is_some_and(|wave| wave.finished()) {
             self.impact = None;
         }
         let mut traveling = None;
+        if self.wave.as_ref().is_some_and(ripple::Wave::finished) {
+            self.wave = None;
+        }
         let bounce = self.impact.as_ref().map(ripple::Ripple::bounce);
         if let Some(point) = bounce {
-            traveling = Some((point, 1.));
+            traveling = Some(point);
         } else if let Some(glide) = &mut self.glide {
             // Sample before the sprite arrives so it cannot appear in the ripple.
             if glide.animate && glide.click.is_some() && glide.background.is_none() && !self.smoke {
                 glide.background = Some(self.overlay.sample(glide.to, self.screen));
             }
-            let (point, done, shrink) = glide.point();
+            let (point, done) = glide.point();
             // After the click only the overlay returns. The user remains
             // free to move the real pointer, including during the bounce.
             if glide.moves_mouse() {
@@ -1331,11 +1339,12 @@ impl Desk {
                     if flight.animate {
                         self.glide = Some(flight.return_sprite());
                         self.impact = flight.background.map(ripple::Ripple::land);
-                        traveling = Some((point, 1.));
+                        self.wave = Some(ripple::Wave::new(flight.to, self.screen));
+                        traveling = Some(point);
                     }
                 }
             } else {
-                traveling = Some((point, shrink));
+                traveling = Some(point);
             }
         }
         if self.glide.is_none() && self.impact.is_none() && Instant::now() >= self.next {
@@ -1383,14 +1392,14 @@ impl Desk {
             ctx,
             visible_grid,
             target,
-            traveling.map(|(tip, shrink)| {
+            traveling.map(|tip| {
                 (
                     tip,
-                    overlay::CursorStyle::new(shrink, self.continuous)
-                        .landing(self.impact.as_ref()),
+                    overlay::CursorStyle::new(self.impact.as_ref().map(ripple::Ripple::phase)),
                 )
             }),
             self.impact.as_ref(),
+            self.wave.as_ref(),
         )?;
         Ok(())
     }
@@ -1448,6 +1457,9 @@ impl Desk {
             "Waiting for reply…"
         }
         .into();
+        if visual {
+            self.wave = None;
+        }
         self.capturing = visual;
         if self.continuous && !self.controls {
             self.listen_for_controls(false);

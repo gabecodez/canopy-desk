@@ -40,7 +40,7 @@ Choose **Settings → General → Practice with mic** to repeat the lesson witho
 
 Say **move five two** to point directly using two to four numbers. **Mark one** remembers the current position and **return one** moves there. Slots 1–9 store fixed positions until **clear marks** or quit.
 
-The animated cursor shrinks and turns blue as it leaves the button. At the click, the cursor hops twice and a small ripple, heart and sparkles appear. Only the animated cursor returns. The system pointer stays at the target unless you move it. The ripple samples up to 172 × 172 screen points around the click in memory only. It never sends the sample to a model. On macOS it uses existing screen permission. Disable **Smooth pointer and click ripple** for instant movement without sampling and a static thinking indicator.
+The active cursor stays yellow and full-size from the button to the target and back. At the click, the cursor hops twice with a heart and sparkles. A soft ripple travels across the primary display. Only the animated cursor returns. The system pointer stays at the target unless you move it. Only the initial splash samples up to 172 × 172 screen points around the click in memory. Canopy never sends that sample to a model. The wider wave uses no screen capture. On macOS it uses existing screen permission. Disable **Smooth pointer and click ripple** for instant movement without sampling and a static thinking indicator.
 
 While Canopy works, its cursor tilts and the audio bars turn into a thought bubble. Watch the microphone status before answering a prompt.
 

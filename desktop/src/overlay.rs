@@ -1,6 +1,6 @@
 //! The grid has no fill and no input region. X11 uses shaped windows, so the
 //! screen is visible even with a non-compositing window manager.
-use crate::ripple::Ripple;
+use crate::ripple::{Ripple, Wave};
 use anyhow::Result;
 use eframe::egui;
 
@@ -26,37 +26,18 @@ impl Area {
     }
 }
 
+pub const ACTIVE_POINTER: [u8; 3] = [255, 214, 135];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CursorStyle {
     height: i32,
-    rgb: [u8; 3],
     happy: bool,
 }
 impl CursorStyle {
-    pub fn new(shrink: f32, active: bool) -> Self {
-        let base = if active {
-            [255., 214., 135.]
-        } else {
-            [189., 246., 173.]
-        };
-        let sky = [117., 218., 255.];
+    pub fn new(phase: Option<f32>) -> Self {
         Self {
-            happy: false,
-            height: (38. - 12. * shrink).round() as i32,
-            rgb: std::array::from_fn(|i| (base[i] + (sky[i] - base[i]) * shrink).round() as u8),
+            height: 38,
+            happy: phase.is_some_and(|t| (0.06..0.84).contains(&t)),
         }
-    }
-    pub fn landing(mut self, impact: Option<&Ripple>) -> Self {
-        if let Some(wave) = impact {
-            let t = wave.phase();
-            self.happy = (0.06..0.84).contains(&t);
-            // A little anticipation, then a spring up into the first hop.
-            let pulse = |center: f32, span: f32| (1. - ((t - center) / span).powi(2)).max(0.);
-            self.height +=
-                (3. * pulse(0.36, 0.22) - 3. * pulse(0.08, 0.08) - 2. * pulse(0.66, 0.08)).round()
-                    as i32;
-        }
-        self
     }
 }
 type Traveling = ((i32, i32), CursorStyle);
@@ -220,6 +201,8 @@ mod native {
         cursor: Option<(u32, u32)>,
         style: Option<CursorStyle>,
         wave: Option<(u32, u32)>,
+        crest: Option<(u32, u32)>,
+        opacity: Option<u32>,
         approval: Option<(u8, ModMask)>,
         wait_release: bool,
         rgb24: bool,
@@ -242,8 +225,22 @@ mod native {
                 bubble: None,
                 cursor: None,
                 style: None,
+                opacity: {
+                    let name = format!("_NET_WM_CM_S{n}");
+                    let selection = c.intern_atom(false, name.as_bytes())?.reply()?.atom;
+                    if c.get_selection_owner(selection)?.reply()?.owner != 0 {
+                        Some(
+                            c.intern_atom(false, b"_NET_WM_WINDOW_OPACITY")?
+                                .reply()?
+                                .atom,
+                        )
+                    } else {
+                        None
+                    }
+                },
                 c,
                 wave: None,
+                crest: None,
                 approval: None,
                 wait_release: false,
                 can_hide,
@@ -396,7 +393,7 @@ mod native {
             }
         }
 
-        // Only redraw when the shape or color changes. The same pixmap
+        // Only redraw when the expression or display scale changes. The same pixmap
         // and click-through window follow the sprite throughout both legs.
         fn sprite(&mut self, x: i32, y: i32, style: CursorStyle) -> Result<()> {
             if self.cursor.is_none() {
@@ -417,7 +414,7 @@ mod native {
                         light.push(row);
                     }
                 });
-                let [r, g, b] = style.rgb;
+                let [r, g, b] = ACTIVE_POINTER;
                 self.paint(
                     id,
                     pix,
@@ -493,6 +490,55 @@ mod native {
             Ripple::new(point, area, pixels)
         }
 
+        fn crest(&mut self, outer: Option<&Wave>) -> Result<()> {
+            use x11rb::wrapper::ConnectionExt as _;
+            let Some((wave, (radius, alpha))) = outer.and_then(|w| Some((w, w.ring()?))) else {
+                if let Some((id, pix)) = self.crest.take() {
+                    self.remove(id, pix)?;
+                }
+                return Ok(());
+            };
+            if self.crest.is_none() {
+                self.crest = Some(self.window(wave.area, &[], &[])?);
+            }
+            let (id, pix) = self.crest.unwrap();
+            let Area(left, top, width, height) = wave.area;
+            let (cx, cy) = (wave.origin.0 - left, wave.origin.1 - top);
+            let mut mask = Vec::with_capacity(height as usize * 2);
+            let mut light = Vec::with_capacity(height as usize * 2);
+            // Trace horizontal spans of the annulus, independent of screen width.
+            let band = if self.opacity.is_some() { 3.0 } else { 0.65 };
+            let outer = (radius + band).ceil() as i32;
+            for y in (cy - outer).max(0)..=(cy + outer).min(height - 1) {
+                let dy = (y - cy) as f32;
+                let chord = |r: f32| (r * r - dy * dy).max(0.).sqrt().round() as i32;
+                let (a, b, d) = (chord(radius - band), chord(radius), chord(radius + band));
+                let span = |rows: &mut Vec<Rectangle>, x0: i32, x1: i32| {
+                    let x = x0.max(0);
+                    let w = x1.min(width) - x;
+                    if w > 0 {
+                        rows.push(rect(x, y, w, 1));
+                    }
+                };
+                span(&mut mask, cx - d, cx - a);
+                span(&mut mask, cx + a, cx + d);
+                span(&mut light, cx - d, cx - b);
+                span(&mut light, cx + b, cx + d);
+            }
+            let (ink, fill) = if let Some(atom) = self.opacity {
+                self.c.change_property32(
+                    PropMode::REPLACE,
+                    id,
+                    atom,
+                    AtomEnum::CARDINAL,
+                    &[(alpha * u32::MAX as f32) as u32],
+                )?;
+                (0x15515a, 0xb5ffef)
+            } else {
+                (0x88bfb7, 0xb3dfd5)
+            };
+            self.paint(id, pix, &mask, &light, ink, fill)
+        }
         fn wave(&mut self, impact: Option<&Ripple>, traveling: Option<Traveling>) -> Result<()> {
             let Some(wave) = impact else {
                 if let Some((id, pix)) = self.wave.take() {
@@ -508,7 +554,7 @@ mod native {
                 if let Some((id, pix)) = self.cursor.take() {
                     self.remove(id, pix)?;
                 }
-                let [r, g, b] = style.rgb;
+                let [r, g, b] = ACTIVE_POINTER;
                 cursor_runs(style.height, style.happy, |dx, dy, width, bright| {
                     let row = y + dy - top;
                     if !(0..h).contains(&row) {
@@ -581,7 +627,9 @@ mod native {
             pointer: Option<(i32, i32)>,
             traveling: Option<Traveling>,
             impact: Option<&Ripple>,
+            outer: Option<&Wave>,
         ) -> Result<()> {
+            self.crest(outer)?;
             let traveling = traveling.map(|(point, mut style)| {
                 style.height =
                     ((style.height as f32 * ctx.pixels_per_point()).round() as i32).clamp(16, 128);
@@ -773,6 +821,7 @@ impl Overlay {
         pointer: Option<(i32, i32)>,
         traveling: Option<Traveling>,
         impact: Option<&Ripple>,
+        outer: Option<&Wave>,
     ) -> Result<()> {
         use egui::*;
         #[cfg(any(target_os = "macos", windows))]
@@ -794,7 +843,12 @@ impl Overlay {
         if impact.is_none() {
             self.texture = None;
         }
-        if grid.is_none() && pointer.is_none() && traveling.is_none() && impact.is_none() {
+        if grid.is_none()
+            && pointer.is_none()
+            && traveling.is_none()
+            && impact.is_none()
+            && outer.is_none()
+        {
             return Ok(());
         }
         let scale = if cfg!(target_os = "macos") {
@@ -847,6 +901,33 @@ impl Overlay {
                         );
                     }
                 }
+                if let Some((wave, (r, alpha))) = outer.and_then(|w| Some((w, w.ring()?))) {
+                    let center = pos(wave.origin.0, wave.origin.1);
+                    // Fixed chord error keeps large circles smooth on wide displays.
+                    let count = ((r.sqrt() * 6.).ceil() as usize).max(48);
+                    for (offset, [red, green, blue]) in
+                        [(-1.5, [21, 81, 90]), (1.5, [181, 255, 239])]
+                    {
+                        let points = (0..count)
+                            .map(|i| {
+                                let a = std::f32::consts::TAU * i as f32 / count as f32;
+                                center + vec2(a.cos(), a.sin()) * ((r + offset) / scale)
+                            })
+                            .collect();
+                        p.add(Shape::closed_line(
+                            points,
+                            Stroke::new(
+                                3. / scale,
+                                Color32::from_rgba_unmultiplied(
+                                    red,
+                                    green,
+                                    blue,
+                                    (255. * alpha) as u8,
+                                ),
+                            ),
+                        ));
+                    }
+                }
                 if let Some(wave) = impact {
                     let Area(x, y, w, h) = wave.area;
                     let pixels = wave.frame(wave.phase());
@@ -871,7 +952,7 @@ impl Overlay {
                 }
                 if let Some(((x, y), style)) = traveling {
                     let tip = pos(x, y);
-                    let [r, g, b] = style.rgb;
+                    let [r, g, b] = ACTIVE_POINTER;
                     cursor_runs(style.height, style.happy, |x, y, w, bright| {
                         p.rect_filled(
                             Rect::from_min_size(tip + vec2(x as f32, y as f32), vec2(w as f32, 1.)),
@@ -899,20 +980,17 @@ impl Overlay {
 mod tests {
     use super::*;
     #[test]
-    fn flight_shrinks_and_recolors_without_losing_the_hotspot() {
-        for active in [true, false] {
-            let start = CursorStyle::new(0., active);
-            let end = CursorStyle::new(1., active);
-            assert!(start.height > end.height);
-            assert_ne!(start.rgb, end.rgb);
-            for height in end.height..=start.height {
-                let mut tip = false;
-                cursor_runs(height, false, |x, y, w, _| {
-                    assert!(w > 0);
-                    tip |= x == 0 && y == 0;
-                });
-                assert!(tip);
-            }
+    fn pointer_keeps_its_full_size_and_hotspot_through_the_click() {
+        for phase in [None, Some(0.), Some(0.4), Some(1.)] {
+            let style = CursorStyle::new(phase);
+            assert_eq!(style.height, 38);
+            assert_eq!(style.happy, phase == Some(0.4));
+            let mut tip = false;
+            cursor_runs(style.height, style.happy, |x, y, w, _| {
+                assert!(w > 0);
+                tip |= x == 0 && y == 0;
+            });
+            assert!(tip);
         }
     }
     #[test]

@@ -1,8 +1,56 @@
-//! A small, short-lived refraction around a real click. The sample lives
+//! A local splash followed by a display-wide crest. Only the splash uses
+//! a small sample around a real click. The sample lives
 //! only in memory, outside the model and speech pipelines.
 use crate::overlay::Area;
 use std::time::Instant;
 const HALF: i32 = 86;
+// The wider wave carries no pixel data and can finish independently
+// of the bounce, the return flight and the next command.
+pub struct Wave {
+    pub origin: (i32, i32),
+    pub area: Area,
+    start: Instant,
+    reach: f32,
+}
+impl Wave {
+    const DELAY: f32 = 0.12;
+    const TRAVEL: f32 = 0.80;
+
+    pub fn new(origin: (i32, i32), area: Area) -> Self {
+        let x = origin.0 - area.0;
+        let y = origin.1 - area.1;
+        let reach = (x.max(area.2 - x) as f32).hypot(y.max(area.3 - y) as f32) + 8.;
+        Self {
+            origin,
+            area,
+            start: Instant::now(),
+            reach,
+        }
+    }
+    pub fn finished(&self) -> bool {
+        self.start.elapsed().as_secs_f32() >= Self::DELAY + Self::TRAVEL
+    }
+    pub fn ring(&self) -> Option<(f32, f32)> {
+        self.ring_at(self.start.elapsed().as_secs_f32())
+    }
+    fn ring_at(&self, elapsed: f32) -> Option<(f32, f32)> {
+        let u = (elapsed - Self::DELAY) / Self::TRAVEL;
+        if !(0.0..1.0).contains(&u) {
+            return None;
+        }
+        // Leave the splash at its current radius. Ease the crest into
+        // motion, then let it thin out as it clears the farthest corner.
+        let start = splash_radius(Self::DELAY / BOUNCE);
+        let progress = u * (0.16 + u * (2.28 - 1.44 * u));
+        let radius = start + (self.reach - start) * progress;
+        let alpha = 0.20 * (u * 12.).min(1.) * (1. - u * u).sqrt();
+        Some((radius, alpha))
+    }
+}
+const BOUNCE: f32 = 0.40;
+fn splash_radius(t: f32) -> f32 {
+    5. + 64. * (1. - (1. - t).powi(2))
+}
 pub struct Ripple {
     pub origin: (i32, i32),
     pub area: Area,
@@ -33,7 +81,7 @@ impl Ripple {
         self
     }
     pub fn phase(&self) -> f32 {
-        (self.start.elapsed().as_secs_f32() / 0.40).min(1.)
+        (self.start.elapsed().as_secs_f32() / BOUNCE).min(1.)
     }
     pub fn finished(&self) -> bool {
         self.phase() >= 1.
@@ -70,7 +118,7 @@ impl Ripple {
         if t >= 1. {
             return out;
         }
-        let radius = 5. + 64. * (1. - (1. - t).powi(2));
+        let radius = splash_radius(t);
         let fade = (1. - t).sqrt();
         for row in 0..h {
             for col in 0..w {
@@ -196,6 +244,28 @@ impl Ripple {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn crest_leaves_the_splash_and_reaches_every_corner() {
+        let screen = Area(-100, 50, 3840, 2160);
+        for p in [screen.center(), (-100, 50), (3739, 2209), (320, 1024)] {
+            let wave = Wave::new(p, screen);
+            assert!(wave.ring_at(0.).is_none());
+            let mut prev = wave.ring_at(Wave::DELAY).unwrap();
+            assert_eq!(prev, (splash_radius(Wave::DELAY / BOUNCE), 0.));
+            for n in 1..1000 {
+                let next = wave
+                    .ring_at(Wave::DELAY + Wave::TRAVEL * n as f32 / 1000.)
+                    .unwrap();
+                assert!(next.0 > prev.0 && next.1 <= 0.20);
+                prev = next;
+            }
+            for (x, y) in [(-100, 50), (-100, 2209), (3739, 50), (3739, 2209)] {
+                assert!(prev.0 > ((x - p.0) as f32).hypot((y - p.1) as f32));
+            }
+            assert!(prev.1 < 0.01);
+            assert!(wave.ring_at(1.).is_none());
+        }
+    }
     #[test]
     fn heart_stays_visible_at_the_edges_and_clears_on_landing() {
         let screen = Area(0, 0, 800, 600);

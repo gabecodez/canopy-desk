@@ -202,7 +202,8 @@ fn pointer_friend(ui: &mut Ui, rect: Rect, state: &Expression, hint: Option<&str
     };
 
     let fill = if active {
-        Color::from_rgb(255, 214, 135)
+        let [r, g, b] = overlay::ACTIVE_POINTER;
+        Color::from_rgb(r, g, b)
     } else {
         Color::from_rgb(189, 246, 173)
     };
@@ -661,7 +662,14 @@ impl Desk {
             ui,
             face,
             &Expression {
-                active: active || self.pending.is_some(),
+                active: active
+                    || self.continuous
+                    || self.busy
+                    || self.pending.is_some()
+                    || self.glide.is_some()
+                    || !self.queue.is_empty()
+                    || self.after_visual
+                    || self.wave.is_some(),
                 ..expression
             },
             Some(if active || self.pending.is_some() || self.busy {
@@ -1226,7 +1234,7 @@ impl Desk {
                 change|=self.option(ui,"listen_on_start","Listen when Canopy opens",true);
                 ui.label(RichText::new("Nearby speech can give commands. Say “stop” or press Esc to stop listening.").color(colors.dim));
                 change|=self.option(ui,"motion","Smooth pointer and click ripple",true);
-                ui.label(RichText::new("A small ripple uses a temporary screen sample around the click. Only the animated pointer returns.").color(colors.dim));
+                ui.label(RichText::new("The ripple crosses the screen. Only the small splash at the click uses a temporary screen sample.").color(colors.dim));
                 ui.separator();
                 change|=self.option(ui,"read_aloud","Read replies and prompts aloud",true);
                 change|=self.option(ui,"natural_voice","Jenny (Dioco) · Natural voice",true);
@@ -1487,6 +1495,7 @@ impl eframe::App for Desk {
             self.visual = false;
             self.glide = None;
             self.impact = None;
+            self.wave = None;
             self.capturing = false;
             self.overlay.restore_cursor();
             self.busy = false;
@@ -1539,7 +1548,7 @@ impl eframe::App for Desk {
                 }
             }
         });
-        if self.glide.is_some() || self.impact.is_some() {
+        if self.glide.is_some() || self.impact.is_some() || self.wave.is_some() {
             ctx.request_repaint();
             return;
         }
